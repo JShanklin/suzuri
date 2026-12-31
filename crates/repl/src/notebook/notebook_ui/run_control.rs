@@ -1,10 +1,21 @@
 //! Running cells that had no kernel when they were run, stopping them when their kernel
 //! goes away, and the menu that gathers what can be done to the whole notebook.
 
+use super::rust_kernel::Optimization;
 use super::*;
 use gpui::Action;
 use std::{cell::RefCell, rc::Rc};
-use ui::{ContextMenu, ContextMenuEntry, PopoverMenu};
+use ui::{ContextMenu, ContextMenuEntry, IconPosition, PopoverMenu};
+
+gpui::actions!(
+    notebook,
+    [
+        /// Shows or hides the variables of a Rust notebook.
+        ToggleVariables,
+        /// Writes a Rust notebook as a Cargo project.
+        ExportCargoProject,
+    ]
+);
 
 /// Cells run while no kernel was chosen, in the order they were run. They run once one
 /// is. Shared with the kernel picker, which forgets them each time it opens: a cell from
@@ -70,6 +81,7 @@ impl NotebookEditor {
     /// kernel that is still starting are left alone: they run once it is up.
     pub(super) fn stop_running_cells(&mut self, cx: &mut Context<Self>) {
         self.kernel_queries.clear();
+        self.rust_kernel.kernel_stopped();
         for (_, cell_id) in self.execution_requests.drain() {
             if let Some(Cell::Code(cell)) = self.cell_map.get(&cell_id) {
                 cell.update(cx, |cell, cx| {
@@ -102,6 +114,9 @@ impl NotebookEditor {
         let has_outputs = self.has_outputs(window, cx);
         let has_kernel = self.kernel_specification.is_some();
         let is_busy = matches!(self.kernel.status(), KernelStatus::Busy);
+        let is_rust = self.is_rust(cx);
+        let shows_variables = self.shows_variables();
+        let optimization = self.rust_kernel.optimization();
         let focus_handle = self.focus_handle.clone();
         let notebook = cx.weak_entity();
 
@@ -158,6 +173,40 @@ impl NotebookEditor {
                             !has_kernel,
                             |this, window, cx| this.restart_kernel(&RestartKernel, window, cx),
                         ))
+                        .when(is_rust, |menu| {
+                            let optimize = |label: &'static str, chosen: Optimization| {
+                                let notebook = notebook.clone();
+                                ContextMenuEntry::new(label)
+                                    .toggleable(IconPosition::Start, optimization == chosen)
+                                    .handler(move |_, cx| {
+                                        notebook
+                                            .update(cx, |notebook, cx| {
+                                                notebook.rust_kernel.set_optimization(chosen);
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    })
+                            };
+                            menu.separator()
+                                .header("Rust")
+                                .item(optimize("Compile Fast", Optimization::FastCompile))
+                                .item(optimize("Run Fast", Optimization::FastRun))
+                                .item(
+                                    entry(
+                                        "Variables",
+                                        Box::new(ToggleVariables),
+                                        false,
+                                        |this, _, cx| this.toggle_variables(cx),
+                                    )
+                                    .toggleable(IconPosition::Start, shows_variables),
+                                )
+                                .item(entry(
+                                    "Export to Cargo Project…",
+                                    Box::new(ExportCargoProject),
+                                    false,
+                                    Self::export_cargo_project,
+                                ))
+                        })
                 }))
             })
     }

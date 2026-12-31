@@ -17,6 +17,32 @@ pub struct ImageView {
     height: u32,
     width: u32,
     image: Arc<RenderImage>,
+    // SUZURI: see `from_svg`.
+    on_paper: bool,
+}
+
+/// SUZURI: the first drawing in a piece of HTML.
+pub(super) fn svg_in_html(html: &str) -> Option<&str> {
+    let start = html.find("<svg")?;
+    let mut end = start;
+    let mut depth = 0;
+    loop {
+        let rest = html.get(end..)?;
+        let closing = rest.find("</svg>")?;
+        match rest.find("<svg") {
+            Some(opening) if opening < closing => {
+                depth += 1;
+                end += opening + "<svg".len();
+            }
+            _ => {
+                depth -= 1;
+                end += closing + "</svg>".len();
+            }
+        }
+        if depth == 0 {
+            return html.get(start..end);
+        }
+    }
 }
 
 pub const STANDARD_INDIFFERENT: GeneralPurpose = GeneralPurpose::new(
@@ -67,6 +93,42 @@ impl ImageView {
             height,
             width,
             image: Arc::new(gpui_image_data),
+            on_paper: false,
+        })
+    }
+
+    /// SUZURI: draws an SVG, which has to be complete: one taken from HTML may leave out
+    /// what HTML knows without being told.
+    pub fn from_svg(svg: &str, window: &Window, cx: &App) -> Result<Self> {
+        let mut svg = svg.to_string();
+        for (prefix, declaration) in [
+            ("xlink:", " xmlns:xlink=\"http://www.w3.org/1999/xlink\""),
+            ("<svg", " xmlns=\"http://www.w3.org/2000/svg\""),
+        ] {
+            let name = declaration.split('=').next().unwrap_or_default();
+            if svg.contains(prefix)
+                && !svg.contains(&format!("{name}="))
+                && let Some(start) = svg.find("<svg")
+            {
+                svg.insert_str(start + "<svg".len(), declaration);
+            }
+        }
+        let image = cx
+            .svg_renderer()
+            .render_single_frame(svg.as_bytes(), window.scale_factor())?;
+        let size = image.size(0);
+        let scale = gpui::SMOOTH_SVG_SCALE_FACTOR * window.scale_factor();
+        let natural = |length: gpui::DevicePixels| (length.0 as f32 / scale).round() as u32;
+        let (width, height) = (natural(size.width), natural(size.height));
+        anyhow::ensure!(width > 0 && height > 0, "the image is empty");
+        Ok(ImageView {
+            clipboard_image: Arc::new(Image::from_bytes(ImageFormat::SVG, svg.into_bytes())),
+            height,
+            width,
+            image,
+            // Charts are drawn in black on nothing, as if on paper, and could not be read
+            // in a dark theme.
+            on_paper: true,
         })
     }
 
@@ -138,6 +200,11 @@ impl Render for ImageView {
             .min_h(px(1. / window.scale_factor()))
             .aspect_ratio(f32::from(width) / f32::from(height))
             .object_fit(ObjectFit::Fill)
+            // SUZURI: see `from_svg`.
+            .when(self.on_paper, |this| {
+                this.bg(gpui::white())
+                    .debug_selector(|| "chart".to_string())
+            })
     }
 }
 

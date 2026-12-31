@@ -1,5 +1,8 @@
 // SUZURI: begin. Output that updates in place, and long text output.
+mod compile_errors;
+mod data_table;
 mod outputs;
+mod rust_run;
 mod stream_text;
 mod text_output;
 mod wide_table;
@@ -709,6 +712,8 @@ pub struct CodeCell {
     is_executing: bool,
     // SUZURI: see `RunProgress`.
     progress: RunProgress,
+    // SUZURI: whether the next run also calls `main`; see `rust_run`.
+    runs_main: bool,
 }
 
 impl EventEmitter<CellEvent> for CodeCell {}
@@ -801,6 +806,7 @@ impl CodeCell {
             clear_before_next_output: false,
             is_executing: false,
             progress: RunProgress::default(),
+            runs_main: false,
             _language_task: language_task,
             _reparse_task: reparse_task,
         }
@@ -876,7 +882,12 @@ impl CodeCell {
 
     pub fn finish_execution(&mut self) {
         if let Some(start_time) = self.execution_start_time.take() {
-            self.execution_duration = Some(start_time.elapsed());
+            // SUZURI: without the time it was queued behind other cells.
+            let ran_for = self
+                .progress
+                .began_at
+                .and_then(|began_at| began_at.elapsed().ok());
+            self.execution_duration = Some(ran_for.unwrap_or_else(|| start_time.elapsed()));
         }
         self.is_executing = false;
     }
@@ -936,7 +947,8 @@ impl CodeCell {
                     .ok()
                     .and_then(|v| v.as_i64())
                     .map(|v| v as i32);
-                self.progress.has_begun = true;
+                // SUZURI: see `RunProgress`.
+                self.progress.begin();
             }
             // SUZURI: a cell that failed is not shown as having succeeded, and one the
             // kernel skipped, because a cell before it failed, not as having run.
@@ -1176,14 +1188,21 @@ impl Render for CodeCell {
                                             .text_color(cx.theme().colors().text_muted)
                                             .child(name),
                                     )
-                                }),
+                                })
+                                // SUZURI: see `rust_run`.
+                                .children(self.render_run_main_button(cx).map(|button| {
+                                    div().absolute().top_1().right_16().child(button)
+                                })),
                         ),
                     ),
             )
             .when(
                 self.has_outputs() || self.execution_duration.is_some() || self.is_executing,
                 |this| {
-                    let execution_time_label = self.execution_duration.map(Self::format_duration);
+                    let execution_time_label = self
+                        .execution_duration
+                        // SUZURI: see `rust_run`.
+                        .map(|duration| self.finished_label(duration));
                     let is_executing = self.is_executing;
                     // SUZURI: see `execution_failed`.
                     let (status_icon, status_color) = if self.execution_failed {

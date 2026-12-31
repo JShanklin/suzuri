@@ -43,7 +43,7 @@ use std::{
 use util::rel_path::RelPath;
 use workspace::Workspace;
 
-mod source;
+pub(super) mod source;
 
 /// How long typing has to pause before the file is saved, which is when rust-analyzer has
 /// Cargo check it.
@@ -491,28 +491,8 @@ impl RustAnalysis {
             .unwrap_or_default();
         let fs = self.project.read(cx).fs().clone();
         cx.background_spawn(async move {
-            let mut dependencies = BTreeMap::new();
-            for command in commands {
-                let dependency = match source::dependency_folder(&command) {
-                    Some(folder) => {
-                        let manifest = notebook_folder.join(folder).join("Cargo.toml");
-                        fs.load(&manifest)
-                            .await
-                            .and_then(|manifest| source::package_name(&manifest))
-                            .map(|name| {
-                                let path = source::local_path(&notebook_folder, folder);
-                                let value = toml::Table::from_iter([("path".to_string(), path)]);
-                                (name, value.into())
-                            })
-                    }
-                    None => source::parse_dependency(&command, &notebook_folder),
-                };
-                // The kernel reports the same mistake where the command was run.
-                if let Some((name, value)) = dependency.log_err() {
-                    dependencies.insert(name, value);
-                }
-            }
-            source::manifest(dependencies)
+            let dependencies = source::dependencies(commands, &notebook_folder, fs.as_ref()).await;
+            source::manifest("notebook-cells", dependencies)
         })
     }
 
@@ -924,7 +904,41 @@ impl RustAnalysis {
         })
     }
 
-    fn reveal(
+    /// Finds where the name at a position in a cell is used, in cells and in other files.
+    pub(super) fn references(
+        &self,
+        buffer: &Entity<Buffer>,
+        position: Anchor,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<Location>>> {
+        let Some((file, position)) = self.position_in_file(buffer, position, cx) else {
+            return Task::ready(Err(anyhow::anyhow!("rust-analyzer is not running yet")));
+        };
+        let locations = self
+            .project
+            .update(cx, |project, cx| project.references(&file, position, cx));
+        cx.spawn(async move |this, cx| {
+            let locations = locations.await?.unwrap_or_default();
+            this.read_with(cx, |this, cx| {
+                let cell = |location: &Location| this.cell_index(&location.buffer);
+                let mut locations = locations
+                    .into_iter()
+                    .filter_map(|location| this.location_in_cell(location, cx))
+                    .collect::<Vec<_>>();
+                locations.sort_by_key(|location| {
+                    let buffer = location.buffer.read(cx);
+                    (
+                        cell(location).unwrap_or(usize::MAX),
+                        location.buffer.entity_id(),
+                        location.range.start.to_offset(buffer),
+                    )
+                });
+                locations
+            })
+        })
+    }
+
+    pub(super) fn reveal(
         &self,
         buffer: &Entity<Buffer>,
         range: Range<Point>,
@@ -1162,6 +1176,9 @@ impl CompletionProvider for CellIntelligence {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> Task<Result<Vec<CompletionResponse>>> {
+        if let Some(crates) = crate_search::completions(buffer, position, cx) {
+            return crates;
+        }
         let kernel = self.kernel.clone();
         let analysis = self.analysis.clone();
         let from_analyzer = self.ask(
@@ -1278,6 +1295,9 @@ impl CompletionProvider for CellIntelligence {
         trigger_in_words: bool,
         cx: &mut Context<Editor>,
     ) -> bool {
+        if let Some(is_trigger) = crate_search::is_trigger(buffer.read(cx), position, text) {
+            return is_trigger;
+        }
         self.kernel
             .is_completion_trigger(buffer, position, text, trigger_in_words, cx)
     }
@@ -1596,6 +1616,7 @@ mod tests {
             "completionProvider": { "triggerCharacters": ["."] },
             "definitionProvider": true,
             "renameProvider": true,
+            "referencesProvider": true,
             "workspace": {
                 "workspaceFolders": { "supported": true, "changeNotifications": true }
             }

@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use util::ResultExt as _;
 use uuid::Uuid;
 
 use super::{KernelSession, PythonEnvKernelSpecification, RunningKernel, start_kernel_tasks};
@@ -139,6 +140,8 @@ pub struct NativeRunningKernel {
     pub stdin_tx: mpsc::Sender<JupyterMessage>,
     pub execution_state: ExecutionState,
     pub kernel_info: Option<KernelInfoReply>,
+    // SUZURI: see `RunningKernel::build_folder`.
+    build_folder: Option<BuildFolder>,
 }
 
 impl Debug for NativeRunningKernel {
@@ -189,6 +192,10 @@ impl NativeRunningKernel {
                 .command(&connection_path, cx.background_executor())
                 .await?;
             cmd.current_dir(&working_directory);
+            // SUZURI: see `prepare_evcxr`.
+            let build_folder = prepare_evcxr(&kernel_specification, &mut cmd)
+                .log_err()
+                .flatten();
 
             let mut process = util::process::Child::spawn(
                 cmd,
@@ -344,9 +351,89 @@ impl NativeRunningKernel {
                 connection_path,
                 execution_state: ExecutionState::Idle,
                 kernel_info: None,
+                build_folder,
             }) as Box<dyn RunningKernel>)
         })
     }
+}
+
+/// SUZURI: gives evcxr a folder to compile in that the notebook knows, and has polars print
+/// data frames whole, which the notebook then shows as tables. What the user or the kernel's
+/// specification sets is left alone.
+fn prepare_evcxr(
+    kernel: &NativeKernelSpecification,
+    command: &mut std::process::Command,
+) -> Result<Option<BuildFolder>> {
+    let NativeKernelSpecification::Jupyter(kernel) = kernel else {
+        return Ok(None);
+    };
+    if !kernel.kernelspec.language.eq_ignore_ascii_case("rust") {
+        return Ok(None);
+    }
+    let is_set = |name: &str, command: &std::process::Command| {
+        std::env::var_os(name).is_some() || command.get_envs().any(|(key, _)| key == name)
+    };
+    for (name, value) in [
+        ("POLARS_FMT_MAX_ROWS", "1000"),
+        ("POLARS_FMT_MAX_COLS", "100"),
+        ("POLARS_FMT_STR_LEN", "200"),
+        ("POLARS_TABLE_WIDTH", "10000"),
+    ] {
+        if !is_set(name, command) {
+            command.env(name, value);
+        }
+    }
+    if is_set("EVCXR_TMPDIR", command) {
+        return Ok(None);
+    }
+    let folders = paths::temp_dir().join("evcxr");
+    std::fs::create_dir_all(&folders)?;
+    let folder = BuildFolder::new(&folders)?;
+    std::thread::spawn(move || remove_abandoned_folders(&folders).log_err());
+    command.env("EVCXR_TMPDIR", folder.path());
+    Ok(Some(folder))
+}
+
+/// SUZURI: a folder that is locked for as long as the notebook uses it. The lock goes away
+/// with the process, so that what a crash leaves behind can be told from what is in use.
+#[derive(Debug)]
+struct BuildFolder {
+    // Closed before the folder is deleted, which Windows insists on.
+    _lock: std::fs::File,
+    folder: tempfile::TempDir,
+}
+
+const LOCK_FILE: &str = "suzuri.lock";
+
+impl BuildFolder {
+    fn new(parent: &std::path::Path) -> Result<Self> {
+        let folder = tempfile::tempdir_in(parent)?;
+        let lock = std::fs::File::create(folder.path().join(LOCK_FILE))?;
+        lock.try_lock()?;
+        Ok(Self {
+            _lock: lock,
+            folder,
+        })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.folder.path()
+    }
+}
+
+fn remove_abandoned_folders(folders: &std::path::Path) -> Result<()> {
+    for entry in std::fs::read_dir(folders)? {
+        let folder = entry?.path();
+        // Without a lock file, it is being created or deleted.
+        let Ok(lock) = std::fs::File::open(folder.join(LOCK_FILE)) else {
+            continue;
+        };
+        if lock.try_lock().is_ok() {
+            drop(lock);
+            std::fs::remove_dir_all(&folder)?;
+        }
+    }
+    Ok(())
 }
 
 impl RunningKernel for NativeRunningKernel {
@@ -389,12 +476,20 @@ impl RunningKernel for NativeRunningKernel {
         self.stdin_tx.close_channel();
         self.process.kill().ok();
     }
+
+    fn build_folder(&self) -> Option<&std::path::Path> {
+        self.build_folder.as_ref().map(|folder| folder.path())
+    }
 }
 
 impl Drop for NativeRunningKernel {
     fn drop(&mut self) {
         std::fs::remove_file(&self.connection_path).ok();
         self.kill();
+        // SUZURI: it holds every crate the notebook compiled, which takes a while to delete.
+        if let Some(folder) = self.build_folder.take() {
+            std::thread::spawn(move || drop(folder));
+        }
     }
 }
 
@@ -744,5 +839,21 @@ fi
             kernels.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
             vec!["deno", "python"]
         );
+    }
+
+    #[test]
+    fn suzuri_only_abandoned_build_folders_are_removed() -> Result<()> {
+        let folders = tempfile::tempdir()?;
+        let used = BuildFolder::new(folders.path())?;
+        let abandoned = folders.path().join("abandoned");
+        std::fs::create_dir(&abandoned)?;
+        std::fs::write(abandoned.join(LOCK_FILE), "")?;
+        remove_abandoned_folders(folders.path())?;
+        assert!(used.path().exists());
+        assert!(!abandoned.exists());
+        let path = used.path().to_path_buf();
+        drop(used);
+        assert!(!path.exists());
+        Ok(())
     }
 }

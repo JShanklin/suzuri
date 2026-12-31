@@ -41,6 +41,13 @@ mod run_control;
 mod kernel_intelligence;
 // SUZURI: rust-analyzer's diagnostics, completions and navigation for Rust cells.
 mod rust_analysis;
+// SUZURI: begin. More for Rust cells.
+mod cargo_export;
+mod crate_search;
+mod format;
+mod rust_kernel;
+mod side_panel;
+// SUZURI: end
 // SUZURI: File → New Notebook.
 mod new_notebook;
 
@@ -136,6 +143,8 @@ pub struct NotebookEditor {
     cells_awaiting_kernel: run_control::CellsAwaitingKernel,
     kernel_queries: kernel_intelligence::KernelQueries,
     rust_analysis: Entity<rust_analysis::RustAnalysis>,
+    rust_kernel: rust_kernel::RustKernel,
+    side_panel: Option<side_panel::SidePanel>,
     workspace: Option<(WeakEntity<workspace::Workspace>, gpui::AnyWindowHandle)>,
     // SUZURI: end
 }
@@ -270,6 +279,8 @@ impl NotebookEditor {
             output_save: None,
             cells_awaiting_kernel: Default::default(),
             kernel_queries: Default::default(),
+            rust_kernel: Default::default(),
+            side_panel: None,
             rust_analysis: cx.new({
                 let notebook = cx.weak_entity();
                 let project = project_for_analysis;
@@ -741,12 +752,8 @@ impl NotebookEditor {
         }
 
         let code = if let Some(Cell::Code(cell)) = self.cell_map.get(&cell_id) {
-            let editor = cell.read(cx).editor().clone();
-            let buffer = editor.read(cx).buffer().read(cx);
-            buffer
-                .as_singleton()
-                .map(|b| b.read(cx).text())
-                .unwrap_or_default()
+            // SUZURI: see `cell/rust_run.rs`.
+            cell.update(cx, |cell, cx| cell.code_to_run(cx))
         } else {
             return;
         };
@@ -788,10 +795,14 @@ impl NotebookEditor {
             return;
         }
 
+        // SUZURI: see `rust_kernel`.
+        self.before_cell_is_sent();
         let msg_id = message.header.msg_id.clone();
         let error = match &mut self.kernel {
             Kernel::RunningKernel(kernel) => match kernel.request_tx().try_send(message) {
                 Ok(()) => {
+                    // SUZURI: see `rust_kernel`.
+                    self.after_cell_was_sent(&cell_id, cx);
                     self.execution_requests.insert(msg_id, cell_id);
                     return;
                 }
@@ -1768,6 +1779,30 @@ impl Render for NotebookEditor {
                 this.capture_history_action(cell_history::HistoryDirection::Redo, window, cx)
             }))
             // SUZURI: end
+            // SUZURI: begin. See `format`, `side_panel` and `cargo_export`.
+            .capture_action(
+                cx.listener(|this, _: &editor::actions::Format, window, cx| {
+                    this.capture_format(window, cx)
+                }),
+            )
+            .capture_action(cx.listener(
+                |this, _: &editor::actions::FindAllReferences, window, cx| {
+                    this.capture_find_references(window, cx)
+                },
+            ))
+            .when(self.is_rust(cx), |this| {
+                this.on_action(
+                    cx.listener(|this, _: &run_control::ToggleVariables, _, cx| {
+                        this.toggle_variables(cx)
+                    }),
+                )
+                .on_action(cx.listener(
+                    |this, _: &run_control::ExportCargoProject, window, cx| {
+                        this.export_cargo_project(window, cx)
+                    },
+                ))
+            })
+            // SUZURI: end
             .on_action(cx.listener(|this, _: &OpenNotebook, window, cx| {
                 this.open_notebook(&OpenNotebook, window, cx)
             }))
@@ -1912,6 +1947,8 @@ impl Render for NotebookEditor {
                     .child(
                         div()
                             .flex_1()
+                            // SUZURI: so that the side panel does not push the controls out.
+                            .min_w_0()
                             .h_full()
                             .child(if self.cell_order.is_empty() {
                                 self.render_empty_state(cx).into_any_element()
@@ -1919,6 +1956,8 @@ impl Render for NotebookEditor {
                                 self.cell_list(window, cx).into_any_element()
                             }),
                     )
+                    // SUZURI: see `side_panel`.
+                    .children(self.render_side_panel(cx))
                     .child(self.render_notebook_controls(window, cx)),
             )
             .child(self.render_kernel_status_bar(window, cx))
@@ -2223,6 +2262,18 @@ impl Item for NotebookEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        // SUZURI: begin. See `format`. A cell that cannot be formatted is saved as it is.
+        if let Some(formatted) = self.format_for_save(&_options, cx) {
+            return cx.spawn(async move |this, cx| {
+                formatted.await.log_err();
+                this.update(cx, |this, cx| {
+                    let save = this.save_impl(SaveDestination::CurrentPath, project, cx);
+                    this.track_save(save, cx)
+                })?
+                .await
+            });
+        }
+        // SUZURI: end
         // SUZURI: `track_save`; see `autosave`.
         let save = self.save_impl(SaveDestination::CurrentPath, project, cx);
         self.track_save(save, cx)
@@ -2311,6 +2362,12 @@ impl KernelSession for NotebookEditor {
             return;
         }
 
+        // SUZURI: see `rust_kernel`.
+        let Some(message) = self.route_hidden_run(message, window, cx) else {
+            return;
+        };
+        let message = message.as_ref();
+
         // Handle kernel status updates (these are broadcast to all)
         // SUZURI: a kernel says it is starting once, and then nothing until it is sent a
         // request. By the time that is read the kernel is connected and ready, so taking
@@ -2352,6 +2409,10 @@ impl KernelSession for NotebookEditor {
                     cell.update(cx, |cell, cx| {
                         cell.handle_message(message, window, cx);
                     });
+                    // SUZURI: see `rust_kernel`.
+                    if let JupyterMessageContent::ExecuteReply(_) = &message.content {
+                        self.measure_compile_time(cell, cx);
+                    }
                     // SUZURI: see `autosave`.
                     let still_running = cell.read(cx).is_executing();
                     self.outputs_changed(still_running, cx);

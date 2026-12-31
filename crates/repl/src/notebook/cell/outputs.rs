@@ -1,12 +1,18 @@
 //! A code cell's outputs: how the kernel's messages change them, how they are drawn, and
 //! what is saved.
 
-use gpui::{AnyElement, Entity, EventEmitter, FontWeight, prelude::*};
+use std::time::{Duration, SystemTime};
+
+use editor::MultiBufferOffset;
+use gpui::{AnyElement, Entity, EventEmitter, Focusable as _, FontWeight, prelude::*};
 use jupyter_protocol::{JupyterMessage, JupyterMessageContent, Media, MediaType, Stdio};
+use language::Bias;
 use nbformat::v4::{DisplayData, ErrorOutput, ExecuteResult, MultilineString};
 use settings::Settings as _;
 use ui::{Tooltip, prelude::*};
 
+use super::compile_errors::{self, CompileError, Fix};
+use super::data_table::{DataTable, TableData};
 use super::text_output::{TextOutput, TextOutputEvent};
 use super::wide_table::scroll_wide_tables;
 use super::{CellEvent, CodeCell, KERNEL_ERROR_NAME, KERNEL_ERROR_VALUE};
@@ -42,6 +48,24 @@ pub(super) struct RunProgress {
     pub(super) has_begun: bool,
     /// What the kernel says it is doing, such as compiling a dependency.
     activity: Option<SharedString>,
+    pub(super) began_at: Option<SystemTime>,
+    pub(super) compile_and_run_time: Option<(Duration, Duration)>,
+}
+
+impl RunProgress {
+    pub(super) fn begin(&mut self) {
+        self.has_begun = true;
+        self.began_at = Some(SystemTime::now());
+    }
+}
+
+/// What the compiler adds to an error it reported.
+struct ErrorHelp {
+    error: CompileError,
+    /// The cell's code when it was run, which is what the error's positions are about.
+    source: SharedString,
+    /// The description of the error's code, while it is shown.
+    explanation: Option<Output>,
 }
 
 enum OutputView {
@@ -50,7 +74,9 @@ enum OutputView {
         name: String,
         value: String,
         traceback: Entity<TextOutput>,
+        help: Option<Box<ErrorHelp>>,
     },
+    Table(Entity<DataTable>),
     Rich(Output),
 }
 
@@ -66,18 +92,32 @@ impl OutputView {
 
     fn media(data: &Media, window: &mut Window, cx: &mut Context<CodeCell>) -> Self {
         match data.richest(rank_mime_type) {
-            Some(MediaType::Plain(text)) => Self::Text(Self::text(text, window, cx)),
+            Some(MediaType::Plain(text)) => match TableData::from_polars(text) {
+                Some(table) => Self::Table(cx.new(|_| DataTable::new(table))),
+                None => Self::Text(Self::text(text, window, cx)),
+            },
+            Some(MediaType::DataTable(table)) => match TableData::from_resource(table) {
+                Some(table) => Self::Table(cx.new(|_| DataTable::new(table))),
+                None => Self::Rich(Output::new(data, None, window, cx)),
+            },
             _ => Self::Rich(Output::new(data, None, window, cx)),
         }
     }
 
-    fn render(&self, index: usize, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    fn render(
+        &self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<CodeCell>,
+    ) -> Option<AnyElement> {
         match self {
             Self::Text(text) => Some(text.clone().into_any_element()),
+            Self::Table(table) => Some(table.clone().into_any_element()),
             Self::Error {
                 name,
                 value,
                 traceback,
+                help,
             } => {
                 let padding = window.line_height() / 2.;
                 Some(
@@ -101,6 +141,7 @@ impl OutputView {
                                 .border_color(cx.theme().status().error_border)
                                 .child(traceback.clone()),
                         )
+                        .children(help.as_ref().map(|help| help.render(index, window, cx)))
                         .into_any_element(),
                 )
             }
@@ -115,14 +156,14 @@ impl OutputView {
                     0 => None,
                     lines => Some(window.line_height() * lines as f32),
                 };
-                let mut content = output.content(window, cx);
-                if let (Output::Markdown { content: view, .. }, Some(element)) =
-                    (output, content.take())
-                {
-                    let source = view.read(cx).source(cx);
-                    let id = ("table", view.entity_id());
-                    content = Some(scroll_wide_tables(id, source, element, window, cx));
-                }
+                let content = output.content(window, cx).map(|element| match output {
+                    Output::Markdown { content: view, .. } => {
+                        let source = view.read(cx).source(cx);
+                        let id = ("table", view.entity_id());
+                        scroll_wide_tables(id, source, element, window, cx)
+                    }
+                    _ => element,
+                });
                 Some(
                     div()
                         .id(("rich-output", index))
@@ -159,6 +200,7 @@ impl CellOutput {
                 name: error.ename.clone(),
                 value: error.evalue.clone(),
                 traceback: OutputView::text(&error.traceback.join("\n"), window, cx),
+                help: None,
             },
         };
         Self {
@@ -187,13 +229,205 @@ impl CellOutput {
         &self,
         index: usize,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<CodeCell>,
     ) -> Option<AnyElement> {
         self.view.render(index, window, cx)
     }
 }
 
+impl ErrorHelp {
+    fn render(&self, index: usize, window: &mut Window, cx: &mut Context<CodeCell>) -> AnyElement {
+        let button = |name: &'static str, position: usize, label: String| {
+            Button::new((name, index * 100 + position), label)
+                .label_size(LabelSize::Small)
+                .style(ButtonStyle::Outlined)
+        };
+        let line = self.error.range.as_ref().map(|range| {
+            let line = self.source[..range.start.min(self.source.len())]
+                .matches('\n')
+                .count();
+            let range = range.clone();
+            button("error-line", 0, format!("Go to Line {}", line + 1)).on_click(
+                cx.listener(move |cell, _, window, cx| cell.select_code(range.start, window, cx)),
+            )
+        });
+        let explain = self
+            .error
+            .code
+            .as_ref()
+            .filter(|_| self.error.explanation.is_some())
+            .map(|code| {
+                button("explain", 0, format!("Explain {code}"))
+                    .toggle_state(self.explanation.is_some())
+                    .on_click(cx.listener(move |cell, _, window, cx| {
+                        cell.toggle_explanation(index, window, cx)
+                    }))
+            });
+        let fixes = self.error.fixes.iter().enumerate().map(|(position, fix)| {
+            let edited_since = "The cell was edited since it was run";
+            let is_current = |cell: &CodeCell, source: &str, cx: &App| {
+                cell.current_source(cx).as_str() == source
+            };
+            let cell = cx.weak_entity();
+            let source = self.source.clone();
+            button("fix", position, fix.title.clone())
+                .start_icon(
+                    Icon::new(IconName::BoltOutlined)
+                        .size(IconSize::Small)
+                        .color(Color::Accent),
+                )
+                .tooltip({
+                    let source = source.clone();
+                    move |window, cx| {
+                        let is_current = cell
+                            .read_with(cx, |cell, cx| is_current(cell, &source, cx))
+                            .unwrap_or(false);
+                        let text = if is_current {
+                            "Edit the cell as the compiler suggests"
+                        } else {
+                            edited_since
+                        };
+                        Tooltip::text(text)(window, cx)
+                    }
+                })
+                .on_click(cx.listener({
+                    let fix = fix.clone();
+                    move |cell, _, window, cx| {
+                        if is_current(cell, &source, cx) {
+                            cell.apply_fix(&fix, window, cx);
+                        }
+                    }
+                }))
+        });
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(line)
+                    .children(explain)
+                    .children(fixes),
+            )
+            .children(
+                self.explanation
+                    .as_ref()
+                    .and_then(|explanation| explanation.content(window, cx)),
+            )
+            .into_any_element()
+    }
+}
+
 impl CodeCell {
+    /// Adds what the compiler said, as evcxr's `:last_error_json` gives it, to the errors
+    /// of the last run.
+    pub(in crate::notebook) fn add_error_help(
+        &mut self,
+        diagnostics: &str,
+        source: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let mut diagnostics = diagnostics.lines();
+        for output in &mut self.outputs {
+            let OutputView::Error { value, help, .. } = &mut output.view else {
+                continue;
+            };
+            let nbformat::v4::Output::Error(error) = &output.serialized else {
+                continue;
+            };
+            let traceback = error.traceback.join("\n");
+            // evcxr reports the errors in this order, but leaves some out.
+            *help = diagnostics.find_map(|diagnostic| {
+                compile_errors::parse(diagnostic, &source, &traceback)
+                    .into_iter()
+                    .find(|error| error.message == *value)
+                    .map(|error| {
+                        Box::new(ErrorHelp {
+                            error,
+                            source: source.clone(),
+                            explanation: None,
+                        })
+                    })
+            });
+        }
+        cx.notify();
+    }
+
+    fn toggle_explanation(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(OutputView::Error {
+            help: Some(help), ..
+        }) = self.outputs.get_mut(index).map(|output| &mut output.view)
+        else {
+            return;
+        };
+        help.explanation = match (&help.explanation, &help.error.explanation) {
+            (None, Some(explanation)) => {
+                let media = Media::new(vec![MediaType::Markdown(explanation.clone())]);
+                Some(Output::new(&media, None, window, cx))
+            }
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    fn fixes(&self) -> impl Iterator<Item = &Fix> {
+        self.outputs.iter().flat_map(|output| match &output.view {
+            OutputView::Error {
+                help: Some(help), ..
+            } => help.error.fixes.as_slice(),
+            _ => &[],
+        })
+    }
+
+    #[cfg(test)]
+    pub(in crate::notebook) fn fix_titles(&self) -> Vec<String> {
+        self.fixes().map(|fix| fix.title.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub(in crate::notebook) fn apply_first_fix(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fix = self.fixes().next().cloned().unwrap();
+        self.apply_fix(&fix, window, cx);
+    }
+
+    /// Puts the cursor at an offset of the code.
+    fn select_code(&self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            window.focus(&editor.focus_handle(cx), cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let offset = snapshot.clip_offset(MultiBufferOffset(offset), Bias::Left);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([offset..offset])
+            });
+        });
+    }
+
+    fn apply_fix(&mut self, fix: &Fix, window: &mut Window, cx: &mut Context<Self>) {
+        let edits = fix.edits.clone();
+        self.editor.update(cx, |editor, cx| {
+            editor.transact(window, cx, |editor, _, cx| {
+                editor.edit(
+                    edits.into_iter().map(|(range, text)| {
+                        (
+                            MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                            text,
+                        )
+                    }),
+                    cx,
+                );
+            });
+        });
+        if let Some((range, _)) = fix.edits.first() {
+            self.select_code(range.start, window, cx);
+        }
+    }
+
     pub(in crate::notebook) fn show_progress(&mut self, activity: &str, cx: &mut Context<Self>) {
         if self.is_executing && self.progress.has_begun {
             self.progress.activity = Some(activity.to_string().into());
@@ -515,11 +749,12 @@ mod tests {
         assert_eq!(before[1], outputs[1]);
     }
 
-    struct TableHost(OutputView, Pixels);
+    struct TableHost(OutputView, Pixels, Entity<CodeCell>);
 
     impl Render for TableHost {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().w(self.1).children(self.0.render(0, window, cx))
+            let table = self.2.update(cx, |_, cx| self.0.render(0, window, cx));
+            div().w(self.1).children(table)
         }
     }
 
@@ -529,6 +764,7 @@ mod tests {
         width: f32,
         header: &[&str],
         row: &[&str],
+        cell: &Entity<CodeCell>,
         cx: &mut VisualTestContext,
     ) -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
         let cells = |tag: &str, texts: &[&str]| {
@@ -553,7 +789,7 @@ mod tests {
                 cx,
             )
         });
-        let view = cx.new(|_| TableHost(OutputView::Rich(output), px(width)));
+        let view = cx.new(|_| TableHost(OutputView::Rich(output), px(width), cell.clone()));
         let space = gpui::size(px(width), px(600.));
         cx.simulate_resize(space);
         // Once to parse the table, and once to draw it.
@@ -574,28 +810,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_a_chart_is_drawn_at_its_size(cx: &mut TestAppContext) {
+        let svg = "<svg width='200' height='100' viewBox='0 0 200 100'><rect width='9' height='9'/></svg>";
+        for data in [
+            json!({ "text/html": format!("<div style=\"\">{svg}</div>") }),
+            json!({ "image/svg+xml": svg, "text/plain": "chart" }),
+        ] {
+            let output = json!({ "output_type": "display_data", "metadata": {}, "data": data });
+            let (cell, cx) = open(json!([output]), cx);
+            let space = gpui::size(px(800.), px(600.));
+            cx.draw(gpui::Point::default(), space, move |_, _| {
+                div().w_full().child(cell)
+            });
+            let chart = cx.debug_bounds("chart").unwrap();
+            assert_eq!(chart.size, gpui::size(px(200.), px(100.)));
+        }
+    }
+
+    #[gpui::test]
     fn suzuri_wide_tables_scroll_instead_of_breaking_words(cx: &mut TestAppContext) {
-        let (_, cx) = open(json!([]), cx);
+        let (cell, cx) = open(json!([]), cx);
         let numbers = (0..40)
             .map(|column| (column * 1_000_003).to_string())
             .collect::<Vec<_>>();
         let numbers = numbers.iter().map(String::as_str).collect::<Vec<_>>();
 
-        let (small, cells) = draw_table(800., &["", "a", "b"], &["0", "1", "2"], cx);
+        let (small, cells) = draw_table(800., &["", "a", "b"], &["0", "1", "2"], &cell, cx);
         let one_line = cells[0].size.height;
         assert!(
             small.size.width < px(400.),
             "a small table is not stretched"
         );
 
-        let (wide, cells) = draw_table(800., &numbers, &numbers, cx);
+        let (wide, cells) = draw_table(800., &numbers, &numbers, &cell, cx);
         assert_eq!(cells[39].size.height, one_line, "numbers are not broken");
         assert!(wide.size.width > px(800.));
         assert!(cells[39].right() <= wide.right());
 
         // Sentences still wrap to fit, but not inside a word.
         let sentence = "several words that wrap ".repeat(10);
-        let (prose, cells) = draw_table(800., &["", "a", "b"], &["1000003", &sentence, "x"], cx);
+        let (prose, cells) = draw_table(
+            800.,
+            &["", "a", "b"],
+            &["1000003", &sentence, "x"],
+            &cell,
+            cx,
+        );
         assert!(prose.size.width <= px(800.));
         assert!(cells[1].size.height > one_line);
     }

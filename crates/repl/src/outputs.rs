@@ -72,7 +72,8 @@ pub(crate) fn rank_mime_type(mimetype: &MediaType) -> usize {
         MediaType::Html(_) => 6,
         MediaType::Json(_) => 5,
         MediaType::Png(_) => 4,
-        MediaType::Jpeg(_) => 3,
+        // SUZURI: `Svg`, which upstream does not draw.
+        MediaType::Jpeg(_) | MediaType::Svg(_) => 3,
         MediaType::Markdown(_) => 2,
         MediaType::Plain(_) => 1,
         // All other media types are not supported in Zed at this time
@@ -355,7 +356,25 @@ impl Output {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        match data.richest(rank_mime_type) {
+        // SUZURI: begin. Charts. `plotters` puts its SVG in HTML, which upstream turns into
+        // Markdown, leaving the chart's labels as text.
+        let richest = data.richest(rank_mime_type);
+        let svg = match richest {
+            Some(MediaType::Svg(svg)) => Some(svg.as_str()),
+            Some(MediaType::Html(html)) => image::svg_in_html(html),
+            _ => None,
+        };
+        if let Some(svg) = svg {
+            return match ImageView::from_svg(svg, window, cx) {
+                Ok(view) => Output::Image {
+                    content: cx.new(|_| view),
+                    display_id,
+                },
+                Err(error) => Output::Message(format!("Failed to draw the image: {error}")),
+            };
+        }
+        // SUZURI: end
+        match richest {
             Some(MediaType::Json(json_value)) => match JsonView::from_value(json_value.clone()) {
                 Ok(json_view) => Output::Json {
                     content: cx.new(|_| json_view),
@@ -840,10 +859,8 @@ mod tests {
 
     #[test]
     fn test_rank_mime_type_unsupported_returns_zero() {
-        let svg = MediaType::Svg(String::new());
         let latex = MediaType::Latex(String::new());
 
-        assert_eq!(rank_mime_type(&svg), 0);
         assert_eq!(rank_mime_type(&latex), 0);
     }
 

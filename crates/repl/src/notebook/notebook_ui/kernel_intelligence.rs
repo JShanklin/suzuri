@@ -462,7 +462,7 @@ impl SemanticsProvider for KernelIntelligence {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::autosave::tests::open_in_workspace;
     use super::super::disk_sync::tests::{cell_editor, edit_cell, notebook_json, sources};
     use super::*;
@@ -512,9 +512,9 @@ mod tests {
         fn kill(&mut self) {}
     }
 
-    type Requests = mpsc::Receiver<JupyterMessage>;
+    pub(in super::super) type Requests = mpsc::Receiver<JupyterMessage>;
 
-    async fn open_with_kernel<'a>(
+    pub(in super::super) async fn open_with_kernel<'a>(
         sources: &[&str],
         cx: &'a mut TestAppContext,
     ) -> (Entity<NotebookEditor>, Requests, &'a mut VisualTestContext) {
@@ -558,7 +558,7 @@ mod tests {
         Some((message, code, cursor))
     }
 
-    fn answer(
+    pub(in super::super) fn answer(
         notebook: &Entity<NotebookEditor>,
         request: &JupyterMessage,
         reply: impl Into<JupyterMessage>,

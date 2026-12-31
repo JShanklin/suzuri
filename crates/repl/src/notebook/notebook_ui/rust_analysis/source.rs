@@ -7,8 +7,10 @@
 
 use anyhow::{Context as _, Result};
 use language::BufferSnapshot;
+use project::Fs;
 use regex::Regex;
 use std::{collections::BTreeMap, ops::Range, path::Path, sync::LazyLock};
+use util::ResultExt as _;
 
 /// Lints that fire on nearly every notebook: a variable is often used only by a cell that
 /// is still to be written, and an `impl` is often not in the cell that has the type.
@@ -292,7 +294,7 @@ fn header_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         })
 }
 
-pub(super) fn code_start(text: &str) -> usize {
+pub(in crate::notebook) fn code_start(text: &str) -> usize {
     header_lines(text)
         .last()
         .map_or(0, |(start, line)| (start + line.len() + 1).min(text.len()))
@@ -306,8 +308,19 @@ struct Balance {
     unterminated: Option<(usize, String)>,
 }
 
+/// The strings of a piece of code that has no unbalanced brackets or quotes, or else `None`.
+pub(in crate::notebook) fn strings_in(code: &str) -> Option<Vec<Range<usize>>> {
+    let mut strings = Vec::new();
+    let balance = Balance::scan(code, |range| strings.push(range));
+    (balance == Balance::default()).then_some(strings)
+}
+
 impl Balance {
     fn of(code: &str) -> Self {
+        Self::scan(code, |_| {})
+    }
+
+    fn scan(code: &str, mut found_string: impl FnMut(Range<usize>)) -> Self {
         let mut balance = Self::default();
         let bytes = code.as_bytes();
         let at = |index: usize| bytes.get(index).copied().unwrap_or_default();
@@ -346,7 +359,10 @@ impl Balance {
                     }
                 }
                 b'"' => match string_end(bytes, index) {
-                    Some(end) => index = end,
+                    Some(end) => {
+                        index = end;
+                        found_string(start..end);
+                    }
                     None => {
                         balance.unterminated = Some((start, "\"".to_string()));
                         break;
@@ -376,7 +392,10 @@ impl Balance {
                         if at(index + hashes) == b'"' {
                             let closing = format!("\"{}", "#".repeat(hashes));
                             match find(&closing, index + hashes + 1) {
-                                Some(end) => index = end,
+                                Some(end) => {
+                                    index = end;
+                                    found_string(start..end);
+                                }
                                 None => {
                                     balance.unterminated = Some((start, closing));
                                     break;
@@ -419,7 +438,7 @@ fn string_end(bytes: &[u8], mut index: usize) -> Option<usize> {
 }
 
 /// What the `:dep` commands of a cell ask for.
-pub(super) fn dependency_commands(text: &str) -> Vec<String> {
+pub(in crate::notebook) fn dependency_commands(text: &str) -> Vec<String> {
     command_lines(text)
         .filter(|command| command.name == ":dep")
         .map(|command| command.arguments.to_string())
@@ -427,12 +446,12 @@ pub(super) fn dependency_commands(text: &str) -> Vec<String> {
 }
 
 /// The folder a `:dep` command names instead of a crate, as in `:dep ../my-crate`.
-pub(super) fn dependency_folder(command: &str) -> Option<&str> {
+fn dependency_folder(command: &str) -> Option<&str> {
     let folder = command.split(['=', ' ']).next()?;
     (folder.starts_with('.') || folder.starts_with('/')).then_some(folder)
 }
 
-pub(super) fn package_name(manifest: &str) -> Result<String> {
+fn package_name(manifest: &str) -> Result<String> {
     let manifest = manifest.parse::<toml::Table>()?;
     manifest
         .get("package")
@@ -441,11 +460,38 @@ pub(super) fn package_name(manifest: &str) -> Result<String> {
         .context("the manifest names no package")
 }
 
-/// Reads a `:dep` command as evcxr does. Paths are relative to the notebook's folder.
-pub(super) fn parse_dependency(
-    command: &str,
+/// Reads the `:dep` commands of a notebook in this folder. A mistake in one is logged; the
+/// kernel reports it where the command was run.
+pub(in crate::notebook) async fn dependencies(
+    commands: Vec<String>,
     notebook_folder: &Path,
-) -> Result<(String, toml::Value)> {
+    fs: &dyn Fs,
+) -> BTreeMap<String, toml::Value> {
+    let mut dependencies = BTreeMap::new();
+    for command in commands {
+        let dependency = match dependency_folder(&command) {
+            Some(folder) => {
+                let manifest = notebook_folder.join(folder).join("Cargo.toml");
+                fs.load(&manifest)
+                    .await
+                    .and_then(|manifest| package_name(&manifest))
+                    .map(|name| {
+                        let path = local_path(notebook_folder, folder);
+                        let value = toml::Table::from_iter([("path".to_string(), path)]);
+                        (name, value.into())
+                    })
+            }
+            None => parse_dependency(&command, notebook_folder),
+        };
+        if let Some((name, value)) = dependency.log_err() {
+            dependencies.insert(name, value);
+        }
+    }
+    dependencies
+}
+
+/// Reads a `:dep` command as evcxr does. Paths are relative to the notebook's folder.
+fn parse_dependency(command: &str, notebook_folder: &Path) -> Result<(String, toml::Value)> {
     static DEPENDENCY: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new("^([^= ]+) *(?:= *(.+))?$").ok());
     let captures = DEPENDENCY
@@ -468,13 +514,16 @@ pub(super) fn parse_dependency(
     Ok((name, value))
 }
 
-pub(super) fn local_path(notebook_folder: &Path, path: &str) -> toml::Value {
+fn local_path(notebook_folder: &Path, path: &str) -> toml::Value {
     toml::Value::String(notebook_folder.join(path).to_string_lossy().into_owned())
 }
 
-pub(super) fn manifest(dependencies: BTreeMap<String, toml::Value>) -> Result<String> {
+pub(in crate::notebook) fn manifest(
+    name: &str,
+    dependencies: BTreeMap<String, toml::Value>,
+) -> Result<String> {
     let mut package = toml::Table::new();
-    package.insert("name".into(), "notebook-cells".into());
+    package.insert("name".into(), name.into());
     package.insert("version".into(), "0.0.0".into());
     package.insert("edition".into(), "2024".into());
     package.insert("publish".into(), false.into());
@@ -577,7 +626,7 @@ mod tests {
             .iter()
             .map(|command| parse_dependency(command, Path::new("/notes")).unwrap())
             .collect::<BTreeMap<_, _>>();
-        let manifest = manifest(dependencies)
+        let manifest = manifest("cells", dependencies)
             .unwrap()
             .parse::<toml::Table>()
             .unwrap();

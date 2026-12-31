@@ -52,6 +52,7 @@ The fork's own changes are small and additive:
 | Completions and hover in notebook cells, answered by the kernel; build progress of an evcxr `:dep`; a button that clears one cell's output (see "Jupyter notebooks") | `crates/repl/src/notebook/notebook_ui/kernel_intelligence.rs`, `run_control.rs` and `autosave.rs` (where new cells are given their provider), `crates/repl/src/notebook/notebook_ui.rs`, `crates/repl/src/notebook/cell.rs`, `crates/repl/src/notebook/cell/outputs.rs`, `crates/repl/src/kernels/mod.rs` and `native_kernel.rs` (`kernel_logged`), `crates/repl/src/outputs.rs` |
 | rust-analyzer in Rust notebook cells: error squiggles, completions, go to definition, inlay hints, rename and quick fixes, from the server that serves `.rs` files (see "Jupyter notebooks") | `crates/repl/src/notebook/notebook_ui/rust_analysis.rs`, `rust_analysis/source.rs`, `crates/repl/src/notebook/notebook_ui.rs` and `autosave.rs` (tagged hunks), `crates/repl/Cargo.toml`, `crates/editor/src/editor.rs` (`SemanticsProvider::signature_help` and `reveal_range`, `RenameTarget::new`, `set_code_action_provider`), `crates/editor/src/navigation.rs`, `crates/editor/src/signature_help.rs` |
 | In-app updates from GitHub releases (see "Cutting a release") | `crates/suzuri_update/`, `crates/auto_update/src/auto_update.rs` (`init`, `get_release_asset`, `release_notes_url`, the macOS and Linux installers), `crates/auto_update_ui/src/auto_update_ui.rs` (app name), `crates/release_channel/src/lib.rs` (`poll_for_updates`) |
+| More for Rust notebook cells: charts, sortable data tables, compile errors with fixes, Run main(), compile and run times, a variables panel, references, rustfmt, crate suggestions in `:dep`, and export to a Cargo project (see "Jupyter notebooks") | `crates/repl/src/notebook/cell/compile_errors.rs`, `data_table.rs`, `rust_run.rs`, `crates/repl/src/notebook/notebook_ui/rust_kernel.rs`, `side_panel.rs`, `format.rs`, `crate_search.rs`, `cargo_export.rs`, `crates/repl/src/outputs/image.rs` (`from_svg`), `crates/repl/src/kernels/native_kernel.rs` (`prepare_evcxr`), `crates/repl/src/notebook/notebook_ui.rs` and `cell.rs` (tagged hunks) |
 | Files changed on disk while open: autosave looks at the file before writing, a notification offers Reload from Disk or Overwrite when there are unsaved edits, and notebooks follow their file (upstream's never noticed a change, and were dirty from the moment they opened, so closing one overwrote it) | `crates/suzuri_disk_changes/`, `crates/editor/src/items.rs` (`save`), `crates/repl/src/notebook/notebook_ui/disk_sync.rs`, `crates/repl/src/notebook/notebook_ui.rs` (tagged hunks), `crates/repl/src/notebook/cell.rs` (`CodeCell::new`), `crates/repl/Cargo.toml` |
 | Open Recent File: the files opened lately in any window, with Clear Recent Files in the palette (#243, adapted from Zeo). Its list is a database domain of its own, since Zed's `recent_navigation_history` is per workspace | `crates/suzuri_recent_files/`, `crates/zed/src/main.rs` (`init`), `crates/zed/src/zed/app_menus.rs` (menu entries) |
 | Crash recovery: panic logging and quarantining the file blamed for a launch crash (see "Crash recovery") | `crates/suzuri_recovery/`, `crates/zed/src/main.rs` (panic hook, init), `crates/editor/src/items.rs` (skip on restore), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`register_editor`) |
@@ -444,6 +445,16 @@ a hidden worktree, which decides four things:
 Rename, quick fixes and automatic imports are applied to the hidden file and then repeated
 in the cells, all of them or none. The kernel still answers where rust-analyzer does not:
 other languages, and projects on a remote host.
+
+**Commands sent to evcxr behind the user's back (permanent).** `notebook_ui/rust_kernel.rs`
+runs `:last_error_json` after every Rust cell, `:vars` while the variables panel is open,
+and `:opt` when the user chooses between compiling and running fast. The kernel counts
+these runs, so `route_hidden_run` subtracts them from the execution counts, and it has to
+see each message before the rest of `route` does. What a cell prints late arrives as
+printed by the hidden run and is still given to the cell. evcxr does not report how long it
+compiled: `prepare_evcxr` gives it a build folder (`EVCXR_TMPDIR`), and the last library
+written there is when compiling ended. The same function has polars print up to 1000 rows,
+which `cell/data_table.rs` reads back into a table.
 
 **Notebook UX is built in the fork (permanent).** Upstream's notebook editor moves
 slowly, so Suzuri fills its gaps itself instead of waiting on Zed (#236): the logic

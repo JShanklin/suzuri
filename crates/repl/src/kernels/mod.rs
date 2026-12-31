@@ -990,6 +990,11 @@ pub trait RunningKernel: Send + Debug {
     fn set_kernel_info(&mut self, info: KernelInfoReply);
     fn force_shutdown(&mut self, window: &mut Window, cx: &mut App) -> Task<anyhow::Result<()>>;
     fn kill(&mut self);
+    /// SUZURI: where an evcxr kernel on this machine compiles, which is how the notebook
+    /// tells how long that took.
+    fn build_folder(&self) -> Option<&std::path::Path> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]

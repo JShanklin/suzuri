@@ -1722,6 +1722,22 @@
       "escape": "notebook::EnterCommandMode",
     },
   },
+  // SUZURI: begin. `enter` above would otherwise break the line instead.
+  {
+    "context": "NotebookEditor > Editor && showing_completions",
+    "bindings": {
+      "enter": "editor::ConfirmCompletion",
+      "escape": "editor::Cancel",
+    },
+  },
+  {
+    "context": "NotebookEditor > Editor && renaming > Editor",
+    "bindings": {
+      "enter": "editor::ConfirmRename",
+      "escape": "editor::Cancel",
+    },
+  },
+  // SUZURI: end
   {
     "context": "GitGraph",
     "bindings": {
