@@ -835,7 +835,10 @@ mod tests {
                 cell.handle_message(&printed, window, cx)
             });
         }
-        cells[0].update(cx, |cell, cx| cell.clear_outputs_by_user(cx));
+        notebook.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let button = cx.debug_bounds("clear-output-cell-0").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
         // Before the autosave that this leads to.
         assert!(notebook.read_with(cx, |notebook, _| notebook.synced_contents.outputs_changed));
         assert!(!cells[0].read_with(cx, |cell, _| cell.has_outputs()));

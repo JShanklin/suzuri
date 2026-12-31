@@ -215,16 +215,18 @@ impl CodeCell {
     }
 
     pub(super) fn render_clear_output_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        IconButton::new("clear-output", IconName::ListX)
-            .icon_size(IconSize::Small)
-            .tooltip(Tooltip::text("Clear Output"))
-            .on_click(cx.listener(|cell, _, _, cx| cell.clear_outputs_by_user(cx)))
-    }
-
-    pub(in crate::notebook) fn clear_outputs_by_user(&mut self, cx: &mut Context<Self>) {
-        self.clear_outputs();
-        cx.emit(OutputsCleared);
-        cx.notify();
+        div()
+            .debug_selector(|| format!("clear-output-{}", self.id))
+            .child(
+                IconButton::new("clear-output", IconName::ListX)
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::text("Clear Output"))
+                    .on_click(cx.listener(|cell, _, _, cx| {
+                        cell.clear_outputs();
+                        cx.emit(OutputsCleared);
+                        cx.notify();
+                    })),
+            )
     }
 
     /// Applies a message that adds, extends or clears outputs.
