@@ -30,10 +30,10 @@ use std::sync::Arc;
 /// Bump it in the same commit that gets tagged `suzuri-v<this version>`; the
 /// `check-version` job in `.github/workflows/suzuri-release.yml` enforces that
 /// the two agree.
-pub const SUZURI_VERSION: &str = "0.9.1";
+pub const SUZURI_VERSION: &str = "0.9.2";
 
 /// The repository whose releases describe newer Suzuri builds.
-const RELEASE_REPOSITORY: &str = "harrywang/suzuri";
+const RELEASE_REPOSITORY: &str = "JShanklin/suzuri";
 /// `.github/workflows/suzuri-release.yml` publishes one release per `suzuri-v*` tag.
 const RELEASE_TAG_PREFIX: &str = "suzuri-v";
 
@@ -250,8 +250,8 @@ mod tests {
       {
         "tag_name": "suzuri-v0.3.0",
         "prerelease": false,
-        "tarball_url": "https://api.github.test/repos/harrywang/suzuri/tarball/suzuri-v0.3.0",
-        "zipball_url": "https://api.github.test/repos/harrywang/suzuri/zipball/suzuri-v0.3.0",
+        "tarball_url": "https://api.github.test/repos/JShanklin/suzuri/tarball/suzuri-v0.3.0",
+        "zipball_url": "https://api.github.test/repos/JShanklin/suzuri/zipball/suzuri-v0.3.0",
         "assets": [
           {
             "name": "suzuri-aarch64.dmg",
@@ -327,14 +327,14 @@ mod tests {
         assert_eq!(
             remote_server_download_url("linux", "x86_64"),
             format!(
-                "https://github.com/harrywang/suzuri/releases/download/\
+                "https://github.com/JShanklin/suzuri/releases/download/\
                  suzuri-v{SUZURI_VERSION}/zed-remote-server-linux-x86_64.gz"
             )
         );
         assert_eq!(
             remote_server_download_url("windows", "aarch64"),
             format!(
-                "https://github.com/harrywang/suzuri/releases/download/\
+                "https://github.com/JShanklin/suzuri/releases/download/\
                  suzuri-v{SUZURI_VERSION}/zed-remote-server-windows-aarch64.zip"
             )
         );
@@ -386,7 +386,7 @@ mod tests {
     fn test_release_page_url() {
         assert_eq!(
             release_page_url(&Version::new(1, 18, 0)),
-            "https://github.com/harrywang/suzuri/releases/tag/suzuri-v1.18.0"
+            "https://github.com/JShanklin/suzuri/releases/tag/suzuri-v1.18.0"
         );
     }
 
@@ -468,18 +468,18 @@ mod tests {
                 Response::builder()
                     .status(403)
                     .body(AsyncBody::from("API rate limit exceeded"))?
-            } else if url == "https://github.com/harrywang/suzuri/releases/latest" {
+            } else if url == "https://github.com/JShanklin/suzuri/releases/latest" {
                 Response::builder()
                     .status(302)
                     .header(
                         "location",
-                        format!("https://github.com/harrywang/suzuri/releases/tag/{latest_tag}"),
+                        format!("https://github.com/JShanklin/suzuri/releases/tag/{latest_tag}"),
                     )
                     .body(AsyncBody::empty())?
             } else if request.method() == Method::HEAD
                 && published.iter().any(|asset| {
                     url == format!(
-                        "https://github.com/harrywang/suzuri/releases/download/{latest_tag}/{asset}"
+                        "https://github.com/JShanklin/suzuri/releases/download/{latest_tag}/{asset}"
                     )
                 })
             {
@@ -524,7 +524,7 @@ mod tests {
                 AppRelease {
                     version: version("0.9.0"),
                     download_url: format!(
-                        "https://github.com/harrywang/suzuri/releases/download/suzuri-v0.9.0/{asset}"
+                        "https://github.com/JShanklin/suzuri/releases/download/suzuri-v0.9.0/{asset}"
                     ),
                 }
             );
@@ -549,17 +549,17 @@ mod tests {
     fn test_tag_from_release_location() {
         assert_eq!(
             tag_from_release_location(
-                "https://github.com/harrywang/suzuri/releases/tag/suzuri-v0.8.2"
+                "https://github.com/JShanklin/suzuri/releases/tag/suzuri-v0.8.2"
             ),
             Some("suzuri-v0.8.2")
         );
         // A repository without a published release redirects to its list.
         assert_eq!(
-            tag_from_release_location("https://github.com/harrywang/suzuri/releases"),
+            tag_from_release_location("https://github.com/JShanklin/suzuri/releases"),
             None
         );
         assert_eq!(
-            tag_from_release_location("https://github.com/harrywang/suzuri/releases/tag/"),
+            tag_from_release_location("https://github.com/JShanklin/suzuri/releases/tag/"),
             None
         );
     }
