@@ -275,6 +275,8 @@ async fn probe_ipykernel(
 pub trait KernelSession: Sized {
     fn route(&mut self, message: &JupyterMessage, window: &mut Window, cx: &mut Context<Self>);
     fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>);
+    /// SUZURI: a line the kernel's process wrote to its standard error.
+    fn kernel_logged(&mut self, _line: &str, _cx: &mut Context<Self>) {}
 }
 
 #[derive(Debug, Clone)]

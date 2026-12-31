@@ -69,12 +69,27 @@ impl NotebookEditor {
     /// sent, so their cells would otherwise look busy forever. Cells queued behind a
     /// kernel that is still starting are left alone: they run once it is up.
     pub(super) fn stop_running_cells(&mut self, cx: &mut Context<Self>) {
+        self.kernel_queries.clear();
         for (_, cell_id) in self.execution_requests.drain() {
             if let Some(Cell::Code(cell)) = self.cell_map.get(&cell_id) {
                 cell.update(cx, |cell, cx| {
                     cell.stop_execution();
                     cx.notify();
                 });
+            }
+        }
+    }
+
+    /// evcxr says which dependency it is compiling only in its log, so a cell with a
+    /// `:dep` would otherwise look stuck for as long as the build takes.
+    pub(super) fn show_build_progress(&mut self, line: &str, cx: &mut Context<Self>) {
+        let line = line.trim();
+        if !line.starts_with("Compiling ") {
+            return;
+        }
+        for cell in self.cell_map.values() {
+            if let Cell::Code(cell) = cell {
+                cell.update(cx, |cell, cx| cell.show_progress(line, cx));
             }
         }
     }

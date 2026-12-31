@@ -1,11 +1,11 @@
 //! A code cell's outputs: how the kernel's messages change them, how they are drawn, and
 //! what is saved.
 
-use gpui::{AnyElement, Entity, FontWeight, prelude::*};
+use gpui::{AnyElement, Entity, EventEmitter, FontWeight, prelude::*};
 use jupyter_protocol::{JupyterMessage, JupyterMessageContent, Media, MediaType, Stdio};
 use nbformat::v4::{DisplayData, ErrorOutput, ExecuteResult, MultilineString};
 use settings::Settings as _;
-use ui::prelude::*;
+use ui::{Tooltip, prelude::*};
 
 use super::text_output::{TextOutput, TextOutputEvent};
 use super::wide_table::scroll_wide_tables;
@@ -28,6 +28,20 @@ pub(in crate::notebook) struct CellOutput {
     /// Whether text was printed to this output since the notebook was opened. What is
     /// saved is then the view's text. Until then it is the file's, unchanged.
     is_printed: bool,
+}
+
+/// Emitted when the user clears one cell's outputs, which the notebook then saves.
+pub(in crate::notebook) struct OutputsCleared;
+
+impl EventEmitter<OutputsCleared> for CodeCell {}
+
+/// What a running cell shows of its run.
+#[derive(Default)]
+pub(super) struct RunProgress {
+    /// Whether the kernel has started on the cell. Until then it is queued behind others.
+    pub(super) has_begun: bool,
+    /// What the kernel says it is doing, such as compiling a dependency.
+    activity: Option<SharedString>,
 }
 
 enum OutputView {
@@ -180,6 +194,39 @@ impl CellOutput {
 }
 
 impl CodeCell {
+    pub(in crate::notebook) fn show_progress(&mut self, activity: &str, cx: &mut Context<Self>) {
+        if self.is_executing && self.progress.has_begun {
+            self.progress.activity = Some(activity.to_string().into());
+            cx.notify();
+        }
+    }
+
+    /// The elapsed time needs no timer: the spinner beside it redraws the cell.
+    pub(in crate::notebook) fn running_label(&self) -> String {
+        let activity = self.progress.activity.as_deref().unwrap_or("Running");
+        let seconds = self
+            .execution_start_time
+            .map_or(0, |start| start.elapsed().as_secs());
+        match seconds {
+            0 => format!("{activity}…"),
+            1..60 => format!("{activity}… {seconds}s"),
+            _ => format!("{activity}… {}m {}s", seconds / 60, seconds % 60),
+        }
+    }
+
+    pub(super) fn render_clear_output_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        IconButton::new("clear-output", IconName::ListX)
+            .icon_size(IconSize::Small)
+            .tooltip(Tooltip::text("Clear Output"))
+            .on_click(cx.listener(|cell, _, _, cx| cell.clear_outputs_by_user(cx)))
+    }
+
+    pub(in crate::notebook) fn clear_outputs_by_user(&mut self, cx: &mut Context<Self>) {
+        self.clear_outputs();
+        cx.emit(OutputsCleared);
+        cx.notify();
+    }
+
     /// Applies a message that adds, extends or clears outputs.
     pub(super) fn handle_output_message(
         &mut self,

@@ -202,7 +202,9 @@ impl NativeRunningKernel {
 
             // Returns the last lines of stderr once the kernel's output closes, so
             // a kernel that dies during startup can say why.
-            let output_task = cx.spawn(async move |_cx| {
+            // SUZURI: `logging_session`; see `KernelSession::kernel_logged`.
+            let logging_session = session.clone();
+            let output_task = cx.spawn(async move |cx| {
                 const RECENT_STDERR_LINES: usize = 20;
 
                 let stderr_lines = match stderr {
@@ -226,6 +228,10 @@ impl NativeRunningKernel {
                 while let Some((level, Ok(line))) = lines.next().await {
                     log::log!(level, "kernel: {}", line);
                     if level == log::Level::Error {
+                        // SUZURI: see `logging_session`.
+                        logging_session
+                            .update(cx, |session, cx| session.kernel_logged(&line, cx))
+                            .ok();
                         if recent_stderr.len() == RECENT_STDERR_LINES {
                             recent_stderr.pop_front();
                         }

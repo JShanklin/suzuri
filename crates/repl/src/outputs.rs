@@ -51,7 +51,8 @@ use table::TableView;
 mod json;
 use json::JsonView;
 
-mod html;
+// SUZURI: `pub(crate)`, for hover text; see `notebook_ui::kernel_intelligence`.
+pub(crate) mod html;
 
 pub mod plain;
 use plain::TerminalOutput;

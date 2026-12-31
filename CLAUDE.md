@@ -49,6 +49,7 @@ The fork's own changes are small and additive:
 | Notebook undo and redo for moving, inserting and deleting cells (see "Jupyter notebooks") | `crates/repl/src/notebook/notebook_ui/cell_history.rs`, `crates/repl/src/notebook/notebook_ui.rs` (one tagged line in each of the five cell operations, the capture listeners in `render`, the field), `disk_sync.rs` (history cleared on reload), `assets/keymaps/default-*.json` (command-mode bindings) |
 | Notebook markdown cells rendered by live preview, so they show math and the rest of what a note shows (see "Jupyter notebooks") | `crates/repl/src/notebook/cell.rs`, `crates/repl/Cargo.toml`, `crates/markdown_live_preview/src/markdown_live_preview.rs` (`reveal_source_only_while_focused`) |
 | Notebook cell list scrollbar, following the editor's `scrollbar.show` (see "Jupyter notebooks") | `crates/repl/src/notebook/notebook_ui.rs` (`cell_list`, and `measure_all` in `new`) |
+| Completions and hover in notebook cells, answered by the kernel; build progress of an evcxr `:dep`; a button that clears one cell's output (see "Jupyter notebooks") | `crates/repl/src/notebook/notebook_ui/kernel_intelligence.rs`, `run_control.rs` and `autosave.rs` (where new cells are given their provider), `crates/repl/src/notebook/notebook_ui.rs`, `crates/repl/src/notebook/cell.rs`, `crates/repl/src/notebook/cell/outputs.rs`, `crates/repl/src/kernels/mod.rs` and `native_kernel.rs` (`kernel_logged`), `crates/repl/src/outputs.rs` |
 | In-app updates from GitHub releases (see "Cutting a release") | `crates/suzuri_update/`, `crates/auto_update/src/auto_update.rs` (`init`, `get_release_asset`, `release_notes_url`, the macOS and Linux installers), `crates/auto_update_ui/src/auto_update_ui.rs` (app name), `crates/release_channel/src/lib.rs` (`poll_for_updates`) |
 | Files changed on disk while open: autosave looks at the file before writing, a notification offers Reload from Disk or Overwrite when there are unsaved edits, and notebooks follow their file (upstream's never noticed a change, and were dirty from the moment they opened, so closing one overwrote it) | `crates/suzuri_disk_changes/`, `crates/editor/src/items.rs` (`save`), `crates/repl/src/notebook/notebook_ui/disk_sync.rs`, `crates/repl/src/notebook/notebook_ui.rs` (tagged hunks), `crates/repl/src/notebook/cell.rs` (`CodeCell::new`), `crates/repl/Cargo.toml` |
 | Open Recent File: the files opened lately in any window, with Clear Recent Files in the palette (#243, adapted from Zeo). Its list is a database domain of its own, since Zed's `recent_navigation_history` is per workspace | `crates/suzuri_recent_files/`, `crates/zed/src/main.rs` (`init`), `crates/zed/src/zed/app_menus.rs` (menu entries) |
@@ -412,6 +413,16 @@ the width at which no word is broken and scroll sideways, in `cell/wide_table.rs
 `markdown` crate shrinks a table to fit, down to one digit per line.
 `suzuri_wide_tables_scroll_instead_of_breaking_words` fails if GPUI or that crate changes
 how a table's width is shared among its columns.
+
+**Completions and hover come from the kernel (permanent).** A cell is a buffer without a
+file, so no language server sees it; `notebook_ui/kernel_intelligence.rs` asks the kernel
+with `complete_request` and `inspect_request` instead. evcxr answers from an embedded
+rust-analyzer, ipykernel from jedi. Two rules keep it from getting in the way of running
+cells: one question is in flight at a time, and none is sent while a cell runs, because a
+kernel answers in order. The kernel knows only what has been run, so a name from a cell
+that has not been is not offered. evcxr reports the crates a `:dep` compiles only on its
+standard error, which `KernelSession::kernel_logged` passes to the running cell; kernels
+on remote hosts do not report it.
 
 **Notebook UX is built in the fork (permanent).** Upstream's notebook editor moves
 slowly, so Suzuri fills its gaps itself instead of waiting on Zed (#236): the logic

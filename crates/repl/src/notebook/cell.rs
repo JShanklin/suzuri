@@ -4,7 +4,8 @@ mod stream_text;
 mod text_output;
 mod wide_table;
 
-use outputs::CellOutput;
+pub(super) use outputs::OutputsCleared;
+use outputs::{CellOutput, RunProgress};
 // SUZURI: end
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -706,6 +707,8 @@ pub struct CodeCell {
     // SUZURI: set by `clear_output(wait=True)`.
     clear_before_next_output: bool,
     is_executing: bool,
+    // SUZURI: see `RunProgress`.
+    progress: RunProgress,
 }
 
 impl EventEmitter<CellEvent> for CodeCell {}
@@ -797,6 +800,7 @@ impl CodeCell {
             execution_failed: false,
             clear_before_next_output: false,
             is_executing: false,
+            progress: RunProgress::default(),
             _language_task: language_task,
             _reparse_task: reparse_task,
         }
@@ -867,6 +871,7 @@ impl CodeCell {
         self.execution_start_time = Some(Instant::now());
         self.execution_duration = None;
         self.is_executing = true;
+        self.progress = RunProgress::default();
     }
 
     pub fn finish_execution(&mut self) {
@@ -931,6 +936,7 @@ impl CodeCell {
                     .ok()
                     .and_then(|v| v.as_i64())
                     .map(|v| v as i32);
+                self.progress.has_begun = true;
             }
             // SUZURI: a cell that failed is not shown as having succeeded, and one the
             // kernel skipped, because a cell before it failed, not as having run.
@@ -983,7 +989,8 @@ impl CodeCell {
                         .items_center()
                         .justify_center()
                         .bg(cx.theme().colors().tab_bar_background)
-                        .child(IconButton::new("control", IconName::Ellipsis)),
+                        // SUZURI: upstream's button here does nothing.
+                        .child(self.render_clear_output_button(cx)),
                 )
             })
     }
@@ -1224,7 +1231,8 @@ impl Render for CodeCell {
                                                                 .text_color(
                                                                     cx.theme().colors().text_muted,
                                                                 )
-                                                                .child("Running..."),
+                                                                // SUZURI: see `RunProgress`.
+                                                                .child(self.running_label()),
                                                         )
                                                         .into_any_element()
                                                 } else if let Some(duration_text) =

@@ -2,6 +2,7 @@
 //! and makes the notebook's save fit to run every time the user pauses.
 
 use super::*;
+use crate::notebook::OutputsCleared;
 use gpui::{EntityId, Subscription};
 use language::Buffer;
 use std::time::Duration;
@@ -18,9 +19,9 @@ pub enum NotebookEditorEvent {
     Edited,
 }
 
-/// The cell editors whose edits are reported.
+/// The cell editors whose edits are reported, and the subscriptions to their cells.
 #[derive(Default)]
-pub(super) struct WatchedCells(HashMap<EntityId, Subscription>);
+pub(super) struct WatchedCells(HashMap<EntityId, Vec<Subscription>>);
 
 impl NotebookEditor {
     pub(super) fn watch_edits(&mut self, cx: &mut Context<Self>) {
@@ -45,19 +46,36 @@ impl NotebookEditor {
         self.watched_cells.0 = self
             .cell_map
             .values()
-            .filter_map(|cell| cell.editor(cx).cloned())
+            .filter_map(|cell| {
+                let code_cell = match cell {
+                    Cell::Code(cell) => Some(cell.clone()),
+                    _ => None,
+                };
+                Some((cell.editor(cx)?.clone(), code_cell))
+            })
             .collect::<Vec<_>>()
             .into_iter()
-            .map(|editor| {
+            .map(|(editor, code_cell)| {
                 let id = editor.entity_id();
-                let subscription = previous.remove(&id).unwrap_or_else(|| {
-                    cx.subscribe(&editor, |_, _, event, cx| {
+                let subscriptions = previous.remove(&id).unwrap_or_else(|| {
+                    let mut subscriptions = vec![cx.subscribe(&editor, |_, _, event, cx| {
                         if let editor::EditorEvent::BufferEdited = event {
                             cx.emit(NotebookEditorEvent::Edited);
                         }
-                    })
+                    })];
+                    if let Some(cell) = code_cell {
+                        self.provide_kernel_intelligence(&editor, cx);
+                        subscriptions.push(cx.subscribe(
+                            &cell,
+                            |this, cell, _: &OutputsCleared, cx| {
+                                let still_running = cell.read(cx).is_executing();
+                                this.outputs_changed(still_running, cx);
+                            },
+                        ));
+                    }
+                    subscriptions
                 });
-                (id, subscription)
+                (id, subscriptions)
             })
             .collect();
     }

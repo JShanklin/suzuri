@@ -37,6 +37,8 @@ mod cell_history;
 mod autosave;
 // SUZURI: cells waiting for a kernel, and the "…" menu.
 mod run_control;
+// SUZURI: completions and hover from the kernel.
+mod kernel_intelligence;
 // SUZURI: File → New Notebook.
 mod new_notebook;
 
@@ -130,6 +132,7 @@ pub struct NotebookEditor {
     watched_cells: autosave::WatchedCells,
     output_save: Option<Task<()>>,
     cells_awaiting_kernel: run_control::CellsAwaitingKernel,
+    kernel_queries: kernel_intelligence::KernelQueries,
     // SUZURI: end
 }
 
@@ -260,6 +263,7 @@ impl NotebookEditor {
             watched_cells: Default::default(),
             output_save: None,
             cells_awaiting_kernel: Default::default(),
+            kernel_queries: Default::default(),
         };
         editor.watch_buffer(window, cx);
         editor.watch_edits(cx);
@@ -2277,6 +2281,11 @@ fn default_kernel_specification(
 
 impl KernelSession for NotebookEditor {
     fn route(&mut self, message: &JupyterMessage, window: &mut Window, cx: &mut Context<Self>) {
+        // SUZURI: see `kernel_intelligence`.
+        if self.route_kernel_query(message) {
+            return;
+        }
+
         // Handle kernel status updates (these are broadcast to all)
         // SUZURI: a kernel says it is starting once, and then nothing until it is sent a
         // request. By the time that is read the kernel is connected and ready, so taking
@@ -2329,6 +2338,11 @@ impl KernelSession for NotebookEditor {
     fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
         self.kernel = Kernel::ErroredLaunch(error_message);
         cx.notify();
+    }
+
+    // SUZURI: see `run_control`.
+    fn kernel_logged(&mut self, line: &str, cx: &mut Context<Self>) {
+        self.show_build_progress(line, cx);
     }
 }
 
