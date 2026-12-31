@@ -43,6 +43,8 @@ pub(super) struct TextOutput {
     line_count: usize,
     expanded: bool,
     has_scrollbar: bool,
+    wraps_lines: bool,
+    width: Pixels,
     last_refresh: Option<Instant>,
     refresh_delay: Duration,
     refresh: Option<Task<()>>,
@@ -112,6 +114,8 @@ impl TextOutput {
             line_count: 1,
             expanded: false,
             has_scrollbar: false,
+            wraps_lines: false,
+            width: Pixels::MAX,
             last_refresh: None,
             refresh_delay: REFRESH_INTERVAL,
             refresh: None,
@@ -121,6 +125,27 @@ impl TextOutput {
             this.refresh(cx);
         }
         this
+    }
+
+    /// Breaks lines at the edge rather than have them scroll sideways.
+    pub(super) fn wrap_lines(&mut self, wraps_lines: bool, cx: &mut Context<Self>) {
+        self.wraps_lines = wraps_lines;
+        let mode = if wraps_lines {
+            SoftWrap::EditorWidth
+        } else {
+            SoftWrap::None
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.set_soft_wrap_mode(mode, cx));
+    }
+
+    fn scrolls_sideways(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.wraps_lines {
+            return false;
+        }
+        // The editor also leaves some room after the longest line.
+        let columns = self.buffer.read(cx).text_summary().longest_row_chars as usize + 1;
+        plain::max_width_for_columns(columns, window, cx).is_some_and(|width| width > self.width)
     }
 
     /// The text as it is saved: with its colors, and without what was printed over.
@@ -324,16 +349,25 @@ fn common_prefix_len(left: &str, right: &str) -> usize {
 impl Render for TextOutput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_boxed = self.is_boxed(cx);
+        let scrolls_sideways = self.scrolls_sideways(window, cx);
+        // An editor as high as its text draws the scrollbar over the last line.
+        let has_own_height = is_boxed || scrolls_sideways;
         let max_lines = max_lines(cx);
         let scrollbar_changed = std::mem::replace(&mut self.has_scrollbar, is_boxed) != is_boxed;
         self.editor.update(cx, |editor, cx| {
             if scrollbar_changed {
                 editor.set_show_vertical_scrollbar(is_boxed, cx);
+                if !is_boxed {
+                    let left = editor.scroll_position(cx).x;
+                    editor.set_scroll_position(gpui::point(left, 0.), window, cx);
+                }
             }
+            // All lines are in view then, and the wheel is for the notebook.
+            editor.set_forbid_vertical_scroll(!is_boxed);
             editor.set_mode(EditorMode::Full {
                 scale_ui_elements_with_buffer_font_size: false,
                 show_active_line_background: false,
-                sizing_behavior: if is_boxed {
+                sizing_behavior: if has_own_height {
                     SizingBehavior::ExcludeOverscrollMargin
                 } else {
                     SizingBehavior::SizeByContent
@@ -364,14 +398,38 @@ impl Render for TextOutput {
             format!("Show all {} lines", self.line_count)
         };
 
+        let this = cx.weak_entity();
         v_flex()
             .w_full()
+            .on_children_prepainted(move |bounds, _, cx| {
+                let Some(width) = bounds.first().map(|bounds| bounds.size.width) else {
+                    return;
+                };
+                let this = this.clone();
+                // What is being drawn cannot also be told to draw itself again.
+                cx.defer(move |cx| {
+                    this.update(cx, |this, cx| {
+                        if this.width != width {
+                            this.width = width;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                });
+            })
             .child(
                 div()
                     .w_full()
+                    .when(has_own_height, |this| {
+                        let lines = if is_boxed { max_lines } else { self.line_count };
+                        let mut height = line_height * lines as f32;
+                        if scrolls_sideways {
+                            height += ui::EDITOR_SCROLLBAR_WIDTH;
+                        }
+                        this.h(height)
+                    })
                     .when(is_boxed, |this| {
-                        this.h(line_height * max_lines as f32)
-                            .border_1()
+                        this.border_1()
                             .border_color(cx.theme().colors().border_variant)
                     })
                     .child(EditorElement::new(&self.editor, style)),
@@ -547,5 +605,61 @@ mod tests {
         };
         assert_eq!(scroll(0., -3., cx), gpui::point(0., 0.));
         assert_eq!(scroll(-3., 0., cx), gpui::point(3., 0.));
+    }
+
+    #[gpui::test]
+    fn test_expanding_wide_output_goes_back_to_its_start(cx: &mut TestAppContext) {
+        let line = "wide ".repeat(100) + "\n";
+        let (output, cx) = open(&line.repeat(MAX_LINES * 2), cx);
+        cx.run_until_parked();
+        output.update_in(cx, |output, window, cx| {
+            output.editor.update(cx, |editor, cx| {
+                editor.set_scroll_position(gpui::point(0., 9.), window, cx)
+            });
+            output.toggle_expanded(cx);
+        });
+        cx.run_until_parked();
+        let position = output.update(cx, |output, cx| {
+            output
+                .editor
+                .update(cx, |editor, cx| editor.scroll_position(cx))
+        });
+        assert_eq!(position, gpui::point(0., 0.));
+    }
+
+    /// The height of an output in lines, and whether it has a scrollbar's room below it.
+    fn drawn_lines(text: &str, wraps_lines: bool, cx: &mut TestAppContext) -> (usize, bool) {
+        let (output, cx) = open(text, cx);
+        output.update(cx, |output, cx| output.wrap_lines(wraps_lines, cx));
+        cx.simulate_resize(gpui::size(px(400.), px(600.)));
+        cx.run_until_parked();
+        let line_height = cx.update(|window, cx| {
+            let line_height = ThemeSettings::get_global(cx).line_height();
+            gpui::TextStyle {
+                line_height: relative(line_height),
+                ..plain::text_style(window, cx)
+            }
+            .line_height_in_pixels(window.rem_size())
+        });
+        // The scrollbar is at the bottom of the editor itself.
+        let height = output
+            .read_with(cx, |output, cx| {
+                *output.editor.read(cx).last_bounds().unwrap()
+            })
+            .size
+            .height;
+        let lines = (height / line_height).floor() as usize;
+        let below = height - line_height * lines as f32;
+        (lines, below >= ui::EDITOR_SCROLLBAR_WIDTH)
+    }
+
+    #[gpui::test]
+    fn test_a_long_line_can_be_read(cx: &mut TestAppContext) {
+        let text = "word ".repeat(40);
+        assert_eq!(drawn_lines("short", false, cx), (1, false));
+        assert_eq!(drawn_lines(&text, false, cx), (1, true));
+        let (lines, has_scrollbar) = drawn_lines(&text, true, cx);
+        assert!(lines > 2, "{lines}");
+        assert!(!has_scrollbar);
     }
 }

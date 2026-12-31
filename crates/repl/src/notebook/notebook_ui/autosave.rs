@@ -2,7 +2,7 @@
 //! and makes the notebook's save fit to run every time the user pauses.
 
 use super::*;
-use crate::notebook::OutputsCleared;
+use crate::notebook::{DeleteRequested, OutputsCleared};
 use gpui::{EntityId, Subscription};
 use language::Buffer;
 use std::time::Duration;
@@ -46,16 +46,10 @@ impl NotebookEditor {
         self.watched_cells.0 = self
             .cell_map
             .values()
-            .filter_map(|cell| {
-                let code_cell = match cell {
-                    Cell::Code(cell) => Some(cell.clone()),
-                    _ => None,
-                };
-                Some((cell.editor(cx)?.clone(), code_cell))
-            })
+            .filter_map(|cell| Some((cell.editor(cx)?.clone(), cell.clone())))
             .collect::<Vec<_>>()
             .into_iter()
-            .map(|(editor, code_cell)| {
+            .map(|(editor, cell)| {
                 let id = editor.entity_id();
                 let subscriptions = previous.remove(&id).unwrap_or_else(|| {
                     let mut subscriptions = vec![cx.subscribe(&editor, |_, _, event, cx| {
@@ -63,7 +57,16 @@ impl NotebookEditor {
                             cx.emit(NotebookEditorEvent::Edited);
                         }
                     })];
-                    if let Some(cell) = code_cell {
+                    match &cell {
+                        Cell::Code(cell) => {
+                            subscriptions.push(cx.subscribe(cell, Self::delete_requested))
+                        }
+                        Cell::Markdown(cell) => {
+                            subscriptions.push(cx.subscribe(cell, Self::delete_requested))
+                        }
+                        Cell::Raw(_) => {}
+                    }
+                    if let Cell::Code(cell) = cell {
                         self.provide_intelligence(&editor, cx);
                         subscriptions.push(cx.subscribe(
                             &cell,
@@ -79,6 +82,31 @@ impl NotebookEditor {
             })
             .collect();
         self.analyze_cells(cx);
+    }
+
+    fn delete_requested<T: RenderableCell>(
+        &mut self,
+        cell: Entity<T>,
+        DeleteRequested(window): &DeleteRequested,
+        cx: &mut Context<Self>,
+    ) {
+        let id = cell.read(cx).id().clone();
+        let notebook = cx.weak_entity();
+        let window = *window;
+        // The window cannot be used here, while it is handling the click.
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, cx| {
+                    notebook.update(cx, |this, cx| {
+                        if let Some(index) = this.cell_order.iter().position(|cell| *cell == id) {
+                            this.selected_cell_index = index;
+                            this.delete_cell(window, cx);
+                        }
+                    })
+                })
+                .flatten()
+                .log_err();
+        });
     }
 
     /// Reports outputs that the file lacks: at once when their cell is done, and every

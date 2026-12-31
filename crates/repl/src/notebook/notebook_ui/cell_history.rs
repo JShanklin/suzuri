@@ -312,6 +312,26 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_the_button_deletes_its_own_cell(cx: &mut TestAppContext) {
+        let (_, _, notebook, cx) = super::super::autosave::tests::open_in_workspace(
+            notebook_json(&["one", "two", "three"], true),
+            cx,
+        )
+        .await;
+        select(&notebook, 0, cx);
+        cx.run_until_parked();
+        let id = notebook.read_with(cx, |notebook, _| notebook.cell_order[1].clone());
+        let selector: &'static str = format!("cell-buttons-{id}").leak();
+        let buttons = cx.debug_bounds(selector).unwrap();
+        let delete = gpui::point(buttons.left() + buttons.size.width / 4., buttons.center().y);
+        cx.simulate_click(delete, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(sources(&notebook, cx), ["one", "three"]);
+        assert!(apply(&notebook, HistoryDirection::Undo, cx));
+        assert_eq!(sources(&notebook, cx), ["one", "two", "three"]);
+    }
+
+    #[gpui::test]
     async fn test_a_deleted_cell_comes_back_as_it_was(cx: &mut TestAppContext) {
         let (_, _, notebook, cx) =
             open_notebook(notebook_json(&["one", "two", "three"], true), cx).await;

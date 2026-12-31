@@ -90,7 +90,10 @@ enum SelectionMode {
 }
 
 pub(crate) const MEDIUM_SPACING_SIZE: f32 = 12.0;
-pub(crate) const GUTTER_WIDTH: f32 = 19.0;
+// SUZURI: room for two buttons, see `cell/delete_button.rs`. Upstream has 19.
+pub(crate) const GUTTER_WIDTH: f32 = 38.0;
+// SUZURI: what upstream derives from the width.
+pub(crate) const GUTTER_CONTROL_HEIGHT: f32 = 31.0;
 pub(crate) const CODE_BLOCK_INSET: f32 = MEDIUM_SPACING_SIZE;
 pub(crate) const CONTROL_SIZE: f32 = 20.0;
 

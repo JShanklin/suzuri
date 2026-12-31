@@ -81,6 +81,13 @@ enum OutputView {
 }
 
 impl OutputView {
+    fn stream(name: &str, text: &str, window: &mut Window, cx: &mut Context<CodeCell>) -> Self {
+        let view = Self::text(text, window, cx);
+        // Messages are to be read. What is printed on purpose may be a table.
+        view.update(cx, |view, cx| view.wrap_lines(name == "stderr", cx));
+        Self::Text(view)
+    }
+
     fn text(text: &str, window: &mut Window, cx: &mut Context<CodeCell>) -> Entity<TextOutput> {
         let view = cx.new(|cx| TextOutput::new(text, window, cx));
         cx.subscribe(&view, |cell, _, event, cx| match event {
@@ -189,8 +196,8 @@ impl CellOutput {
         cx: &mut Context<CodeCell>,
     ) -> Self {
         let view = match output {
-            nbformat::v4::Output::Stream { text, .. } => {
-                OutputView::Text(OutputView::text(&text.0, window, cx))
+            nbformat::v4::Output::Stream { name, text } => {
+                OutputView::stream(name, &text.0, window, cx)
             }
             nbformat::v4::Output::DisplayData(DisplayData { data, .. })
             | nbformat::v4::Output::ExecuteResult(ExecuteResult { data, .. }) => {
@@ -539,7 +546,10 @@ impl CodeCell {
             return;
         }
         let view = OutputView::text("", window, cx);
-        view.update(cx, |view, cx| view.push(text, window, cx));
+        view.update(cx, |view, cx| {
+            view.wrap_lines(stream == "stderr", cx);
+            view.push(text, window, cx)
+        });
         self.outputs.push(CellOutput {
             view: OutputView::Text(view),
             serialized: nbformat::v4::Output::Stream {

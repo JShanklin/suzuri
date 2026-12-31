@@ -1,12 +1,14 @@
 // SUZURI: begin. Output that updates in place, and long text output.
 mod compile_errors;
 mod data_table;
+mod delete_button;
 mod outputs;
 mod rust_run;
 mod stream_text;
 mod text_output;
 mod wide_table;
 
+pub(super) use delete_button::DeleteRequested;
 pub(super) use outputs::OutputsCleared;
 use outputs::{CellOutput, RunProgress};
 // SUZURI: end
@@ -27,7 +29,7 @@ use ui::{CommonAnimationExt, IconButtonShape, prelude::*};
 use util::ResultExt;
 use zed_actions::notebook::InterruptKernel;
 
-use crate::notebook::{CODE_BLOCK_INSET, GUTTER_WIDTH};
+use crate::notebook::{CODE_BLOCK_INSET, GUTTER_CONTROL_HEIGHT, GUTTER_WIDTH};
 
 #[derive(Copy, Clone, PartialEq, PartialOrd)]
 pub enum CellPosition {
@@ -357,7 +359,7 @@ pub trait RenderableCell: Render {
                         .flex()
                         .flex_none()
                         .w(px(GUTTER_WIDTH))
-                        .h(px(GUTTER_WIDTH + 12.0))
+                        .h(px(GUTTER_CONTROL_HEIGHT))
                         .items_center()
                         .justify_center()
                         .bg(cx.theme().colors().tab_bar_background)
@@ -602,8 +604,11 @@ impl RenderableCell for MarkdownCell {
         self
     }
 
-    fn control(&self, _window: &mut Window, _: &mut Context<Self>) -> Option<CellControl> {
-        None
+    // SUZURI: see `delete_button`.
+    fn control(&self, _window: &mut Window, cx: &mut Context<Self>) -> Option<CellControl> {
+        Some(CellControl {
+            button: delete_button::delete_button(cx),
+        })
     }
 
     fn cell_position(&self) -> Option<&CellPosition> {
@@ -997,7 +1002,7 @@ impl CodeCell {
                         .flex()
                         .flex_none()
                         .w(px(GUTTER_WIDTH))
-                        .h(px(GUTTER_WIDTH + 12.0))
+                        .h(px(GUTTER_CONTROL_HEIGHT))
                         .items_center()
                         .justify_center()
                         .bg(cx.theme().colors().tab_bar_background)
@@ -1103,7 +1108,13 @@ impl RenderableCell for CodeCell {
                         .items_center()
                         .justify_center()
                         .bg(cx.theme().colors().tab_bar_background)
-                        .child(control.button)
+                        // SUZURI: see `delete_button`.
+                        .child(
+                            h_flex()
+                                .debug_selector(|| format!("cell-buttons-{}", self.id))
+                                .child(delete_button::delete_button(cx))
+                                .child(control.button),
+                        )
                         .when_some(execution_count, |this, count| {
                             this.child(
                                 div()
