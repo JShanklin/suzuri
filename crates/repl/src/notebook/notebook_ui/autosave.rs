@@ -64,7 +64,7 @@ impl NotebookEditor {
                         }
                     })];
                     if let Some(cell) = code_cell {
-                        self.provide_kernel_intelligence(&editor, cx);
+                        self.provide_intelligence(&editor, cx);
                         subscriptions.push(cx.subscribe(
                             &cell,
                             |this, cell, _: &OutputsCleared, cx| {
@@ -78,6 +78,7 @@ impl NotebookEditor {
                 (id, subscriptions)
             })
             .collect();
+        self.analyze_cells(cx);
     }
 
     /// Reports outputs that the file lacks: at once when their cell is done, and every

@@ -48,18 +48,6 @@ impl KernelQueries {
 }
 
 impl NotebookEditor {
-    pub(super) fn provide_kernel_intelligence(
-        &self,
-        editor: &Entity<Editor>,
-        cx: &mut Context<Self>,
-    ) {
-        let provider = Rc::new(KernelIntelligence(cx.weak_entity()));
-        editor.update(cx, |editor, _| {
-            editor.set_completion_provider(Some(provider.clone()));
-            editor.set_semantics_provider(Some(provider));
-        });
-    }
-
     /// Takes the messages that answer or accompany a completion or hover request. Their
     /// status messages are dropped, or the kernel would look busy at every keystroke.
     pub(super) fn route_kernel_query(&mut self, message: &JupyterMessage) -> bool {
@@ -149,9 +137,14 @@ impl NotebookEditor {
     }
 }
 
-struct KernelIntelligence(WeakEntity<NotebookEditor>);
+#[derive(Clone)]
+pub(super) struct KernelIntelligence(WeakEntity<NotebookEditor>);
 
 impl KernelIntelligence {
+    pub(super) fn new(notebook: WeakEntity<NotebookEditor>) -> Self {
+        Self(notebook)
+    }
+
     fn query(&self, message: JupyterMessage, cx: &mut App) -> Task<Option<JupyterMessageContent>> {
         let notebook = self.0.clone();
         // Editors ask while they are being updated, possibly by the notebook itself.
@@ -724,7 +717,9 @@ mod tests {
                     .hover(&buffer, position, cx)
             })
         };
-        assert!(hover_at("é.push(4)".len(), cx).is_none());
+        let hover = hover_at("é.push(4)".len(), cx).unwrap();
+        assert!(hover.await.is_none());
+        assert!(requests.try_recv().is_err());
 
         let hover = hover_at("é.p".len(), cx).unwrap();
         cx.run_until_parked();

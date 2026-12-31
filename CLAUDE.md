@@ -50,6 +50,7 @@ The fork's own changes are small and additive:
 | Notebook markdown cells rendered by live preview, so they show math and the rest of what a note shows (see "Jupyter notebooks") | `crates/repl/src/notebook/cell.rs`, `crates/repl/Cargo.toml`, `crates/markdown_live_preview/src/markdown_live_preview.rs` (`reveal_source_only_while_focused`) |
 | Notebook cell list scrollbar, following the editor's `scrollbar.show` (see "Jupyter notebooks") | `crates/repl/src/notebook/notebook_ui.rs` (`cell_list`, and `measure_all` in `new`) |
 | Completions and hover in notebook cells, answered by the kernel; build progress of an evcxr `:dep`; a button that clears one cell's output (see "Jupyter notebooks") | `crates/repl/src/notebook/notebook_ui/kernel_intelligence.rs`, `run_control.rs` and `autosave.rs` (where new cells are given their provider), `crates/repl/src/notebook/notebook_ui.rs`, `crates/repl/src/notebook/cell.rs`, `crates/repl/src/notebook/cell/outputs.rs`, `crates/repl/src/kernels/mod.rs` and `native_kernel.rs` (`kernel_logged`), `crates/repl/src/outputs.rs` |
+| rust-analyzer in Rust notebook cells: error squiggles, completions, go to definition, inlay hints, rename and quick fixes, from the server that serves `.rs` files (see "Jupyter notebooks") | `crates/repl/src/notebook/notebook_ui/rust_analysis.rs`, `rust_analysis/source.rs`, `crates/repl/src/notebook/notebook_ui.rs` and `autosave.rs` (tagged hunks), `crates/repl/Cargo.toml`, `crates/editor/src/editor.rs` (`SemanticsProvider::signature_help` and `reveal_range`, `RenameTarget::new`, `set_code_action_provider`), `crates/editor/src/navigation.rs`, `crates/editor/src/signature_help.rs` |
 | In-app updates from GitHub releases (see "Cutting a release") | `crates/suzuri_update/`, `crates/auto_update/src/auto_update.rs` (`init`, `get_release_asset`, `release_notes_url`, the macOS and Linux installers), `crates/auto_update_ui/src/auto_update_ui.rs` (app name), `crates/release_channel/src/lib.rs` (`poll_for_updates`) |
 | Files changed on disk while open: autosave looks at the file before writing, a notification offers Reload from Disk or Overwrite when there are unsaved edits, and notebooks follow their file (upstream's never noticed a change, and were dirty from the moment they opened, so closing one overwrote it) | `crates/suzuri_disk_changes/`, `crates/editor/src/items.rs` (`save`), `crates/repl/src/notebook/notebook_ui/disk_sync.rs`, `crates/repl/src/notebook/notebook_ui.rs` (tagged hunks), `crates/repl/src/notebook/cell.rs` (`CodeCell::new`), `crates/repl/Cargo.toml` |
 | Open Recent File: the files opened lately in any window, with Clear Recent Files in the palette (#243, adapted from Zeo). Its list is a database domain of its own, since Zed's `recent_navigation_history` is per workspace | `crates/suzuri_recent_files/`, `crates/zed/src/main.rs` (`init`), `crates/zed/src/zed/app_menus.rs` (menu entries) |
@@ -423,6 +424,26 @@ kernel answers in order. The kernel knows only what has been run, so a name from
 that has not been is not offered. evcxr reports the crates a `:dep` compiles only on its
 standard error, which `KernelSession::kernel_logged` passes to the running cell; kernels
 on remote hosts do not report it.
+
+**Rust cells are analyzed by rust-analyzer (permanent).** rust-analyzer works on Cargo
+packages, so `notebook_ui/rust_analysis.rs` keeps each Rust notebook as one, under
+`notebook_analysis/` in the data folder: `source.rs` joins the cells into `src/main.rs`
+and maps positions both ways, and the `:dep` commands become `Cargo.toml`. That folder is
+a hidden worktree, which decides four things:
+
+- Zed gives a hidden worktree the rust-analyzer already running for the user's own code,
+  if there is one, and starts one otherwise. A shared server is not told by Zed of the
+  folder, nor of saves in it, so the notebook does both. The empty package at the root of
+  `notebook_analysis/` is what lets Zed find the shared server.
+- Zed always trusts hidden worktrees, so the notebook's own folder is asked about instead.
+- Fetching a crate runs its build script, so a `:dep` typed since the notebook was opened
+  does not reach `Cargo.toml` until its cell is run.
+- Only an editor asks a server for diagnostics, and nothing shows this file, so the
+  notebook asks (`request_diagnostics`). The project's list of problems leaves it out.
+
+Rename, quick fixes and automatic imports are applied to the hidden file and then repeated
+in the cells, all of them or none. The kernel still answers where rust-analyzer does not:
+other languages, and projects on a remote host.
 
 **Notebook UX is built in the fork (permanent).** Upstream's notebook editor moves
 slowly, so Suzuri fills its gaps itself instead of waiting on Zed (#236): the logic

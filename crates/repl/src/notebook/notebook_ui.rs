@@ -15,7 +15,7 @@ use futures::FutureExt;
 use futures::future::Shared;
 use gpui::{
     AnyElement, App, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, ListScrollEvent,
-    ListState, Point, Task, TaskExt, actions, list, prelude::*,
+    ListState, Point, Task, TaskExt, WeakEntity, actions, list, prelude::*,
 };
 use jupyter_protocol::JupyterKernelspec;
 use language::{Language, LanguageRegistry};
@@ -39,6 +39,8 @@ mod autosave;
 mod run_control;
 // SUZURI: completions and hover from the kernel.
 mod kernel_intelligence;
+// SUZURI: rust-analyzer's diagnostics, completions and navigation for Rust cells.
+mod rust_analysis;
 // SUZURI: File → New Notebook.
 mod new_notebook;
 
@@ -133,6 +135,8 @@ pub struct NotebookEditor {
     output_save: Option<Task<()>>,
     cells_awaiting_kernel: run_control::CellsAwaitingKernel,
     kernel_queries: kernel_intelligence::KernelQueries,
+    rust_analysis: Entity<rust_analysis::RustAnalysis>,
+    workspace: Option<(WeakEntity<workspace::Workspace>, gpui::AnyWindowHandle)>,
     // SUZURI: end
 }
 
@@ -239,6 +243,8 @@ impl NotebookEditor {
         let cell_list =
             ListState::new(cell_count, gpui::ListAlignment::Top, px(1000.)).measure_all();
 
+        // SUZURI: see `rust_analysis`.
+        let project_for_analysis = project.clone();
         let mut editor = Self {
             project,
             languages: languages.clone(),
@@ -264,6 +270,12 @@ impl NotebookEditor {
             output_save: None,
             cells_awaiting_kernel: Default::default(),
             kernel_queries: Default::default(),
+            rust_analysis: cx.new({
+                let notebook = cx.weak_entity();
+                let project = project_for_analysis;
+                |cx| rust_analysis::RustAnalysis::new(notebook, notebook_item.clone(), project, cx)
+            }),
+            workspace: None,
         };
         editor.watch_buffer(window, cx);
         editor.watch_edits(cx);
@@ -755,6 +767,9 @@ impl NotebookEditor {
             });
         }
 
+        // SUZURI: see `rust_analysis`.
+        self.rust_analysis
+            .update(cx, |analysis, cx| analysis.cell_was_run(&cell_id, cx));
         self.send_execute_request(message, cell_id, window, cx);
     }
 
@@ -2127,6 +2142,16 @@ impl Item for NotebookEditor {
         Task::ready(Some(cx.new(|cx| {
             Self::new(self.project.clone(), self.notebook_item.clone(), window, cx)
         })))
+    }
+
+    // SUZURI: see `rust_analysis`.
+    fn added_to_workspace(
+        &mut self,
+        workspace: &mut workspace::Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connect_cells_to_workspace(workspace.weak_handle(), window.window_handle(), cx);
     }
 
     fn buffer_kind(&self, _: &App) -> workspace::item::ItemBufferKind {

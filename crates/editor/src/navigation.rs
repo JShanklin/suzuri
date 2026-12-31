@@ -1937,6 +1937,14 @@ impl Editor {
                             nav_history.push_tag(origin, target);
                         }
                     } else {
+                        // SUZURI: begin. See `SemanticsProvider::reveal_range`.
+                        if let Some(provider) = editor.semantics_provider()
+                            && let Some(range) = target_ranges.first()
+                            && provider.reveal_range(&target_buffer, range.clone(), window, cx)
+                        {
+                            return Navigated::Yes;
+                        }
+                        // SUZURI: end
                         let Some(workspace) = workspace else {
                             return Navigated::No;
                         };

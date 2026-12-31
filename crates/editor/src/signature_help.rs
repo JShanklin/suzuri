@@ -194,12 +194,21 @@ impl Editor {
         else {
             return;
         };
-        let Some(lsp_store) = self.project().map(|p| p.read(cx).lsp_store()) else {
-            return;
+        // SUZURI: begin. See `SemanticsProvider::signature_help`.
+        let provided = self
+            .semantics_provider()
+            .and_then(|provider| provider.signature_help(&buffer, buffer_position, cx));
+        // SUZURI: end
+        let lsp_task = if let Some(provided) = provided {
+            provided
+        } else {
+            let Some(lsp_store) = self.project().map(|p| p.read(cx).lsp_store()) else {
+                return;
+            };
+            lsp_store.update(cx, |lsp_store, cx| {
+                lsp_store.signature_help(&buffer, buffer_position, cx)
+            })
         };
-        let lsp_task = lsp_store.update(cx, |lsp_store, cx| {
-            lsp_store.signature_help(&buffer, buffer_position, cx)
-        });
         let language = self.language_at(position, cx);
 
         let signature_help_delay_ms = if use_delay {

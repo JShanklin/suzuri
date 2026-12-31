@@ -3354,6 +3354,11 @@ impl Editor {
         self.semantics_provider = provider;
     }
 
+    // SUZURI: for editors without a project, such as those of notebook cells.
+    pub fn set_code_action_provider(&mut self, provider: Rc<dyn CodeActionProvider>) {
+        self.code_action_providers = vec![provider];
+    }
+
     pub fn placeholder_text(&self, cx: &mut App) -> Option<String> {
         self.placeholder_display_map
             .as_ref()
@@ -12218,6 +12223,39 @@ pub trait SemanticsProvider {
         language_server_id: Option<LanguageServerId>,
         cx: &mut App,
     ) -> Option<Task<Result<ProjectTransaction>>>;
+
+    // SUZURI: begin. A notebook cell is not a file, so what a language server knows about it
+    // has to come from the provider. `None` leaves the question to the project.
+    fn signature_help(
+        &self,
+        _buffer: &Entity<Buffer>,
+        _position: text::Anchor,
+        _cx: &mut App,
+    ) -> Option<Task<Option<Vec<project::lsp_command::SignatureHelp>>>> {
+        None
+    }
+
+    /// Shows a definition in a buffer that cannot be opened in a tab. Returns whether it did.
+    fn reveal_range(
+        &self,
+        _buffer: &Entity<Buffer>,
+        _range: Range<Point>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
+    // SUZURI: end
+}
+
+// SUZURI: for providers outside this crate.
+impl RenameTarget {
+    pub fn new(range: Range<text::Anchor>, language_server_id: Option<LanguageServerId>) -> Self {
+        Self {
+            range,
+            language_server_id,
+        }
+    }
 }
 
 impl SemanticsProvider for WeakEntity<Project> {
